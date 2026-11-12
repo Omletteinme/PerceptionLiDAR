@@ -22,12 +22,15 @@ def generate_launch_description():
                   station_path=os.path.join(gz, 'config', 'inspection_station.yaml'))
     return LaunchDescription([
         DeclareLaunchArgument('record', default_value='false'),
+        DeclareLaunchArgument('self_filter', default_value='true'),
         DeclareLaunchArgument('evidence_dir', default_value=os.path.expanduser('~/sewer_ws/logs/evidence')),
         Node(package='sewer_perception', executable='inspection_node', output='screen',
              parameters=[sim, common, {'evidence_dir': LaunchConfiguration('evidence_dir')}]),
         Node(package='sewer_manipulation', executable='manipulation_node', output='screen',
              parameters=[sim, {'station_path': common['station_path']}]),
-        Node(package='sewer_manipulation', executable='scan_self_filter_node', output='screen', parameters=[sim]),
+        # self_filter:=false when the caller (full_mission.launch.py) already started it earlier, so the localizers can use it
+        Node(package='sewer_manipulation', executable='scan_self_filter_node', output='screen', parameters=[sim],
+             condition=IfCondition(LaunchConfiguration('self_filter'))),
         Node(package='sewer_perception', executable='dataset_recorder_node', output='screen', parameters=[sim],
              condition=IfCondition(LaunchConfiguration('record'))),
     ])

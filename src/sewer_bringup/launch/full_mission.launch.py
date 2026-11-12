@@ -13,9 +13,10 @@ Starts, in this order (same sequence and waits as tests/account2_live_check.sh, 
 The waits give Gazebo time to spawn the robot and the localizers time to converge before anything moves. The Mission
 Manager additionally waits in INITIALIZE for the manipulator's IDLE status (init_timeout).
 
-Existing launch files are used unchanged; nothing here replaces robot_sim.launch.py or mission.launch.py. Lead
-decisions that stay OPEN and are NOT made here: whether the localizers read /scan_self_filtered (they read /scan as
-before), and moving the disposal tray outside the entrance (it stays just inside, as in Account 2's world).
+  t = 20 s   sewer_manipulation/scan_self_filter_node       masks the arm out of /scan -> /scan_self_filtered [CUSTOM]
+The localizers (and so the blockage detector, which reads their scan) read /scan_self_filtered, not the raw /scan.
+Nothing here replaces robot_sim.launch.py or mission.launch.py. Still OPEN and not made here: moving the disposal tray
+outside the entrance (it stays just inside, as in Account 2's world).
 """
 import os
 
@@ -24,6 +25,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration as LC
+from launch_ros.actions import Node
 
 
 def _inc(pkg, name, args):
@@ -50,15 +52,21 @@ def generate_launch_description():
     ]
     sim = _inc('sewer_manipulation', 'inspection_sim.launch.py',
                {'headless': LC('headless'), 'world': LC('world')})
+    # The arm can cross the LiDAR plane (a lowered gripper), which the localizers and the blockage detector would read as
+    # obstacles. So the LiDAR self-filter starts BEFORE the localizers and they read its output (/scan_self_filtered).
+    self_filter = Node(package='sewer_manipulation', executable='scan_self_filter_node', output='screen',
+                       parameters=[{'use_sim_time': True}])
     loc = _inc('sewer_bringup', 'localization.launch.py',
                {'filter': 'both', 'network': net, 'disturbed': LC('disturbed'), 'severity': LC('severity'),
-                'odom_disturbed': LC('odom_disturbed'), 'odom_severity': LC('odom_severity'), 'seed': LC('seed')})
-    acc2 = _inc('sewer_manipulation', 'inspection.launch.py', {'record': LC('record')})
+                'odom_disturbed': LC('odom_disturbed'), 'odom_severity': LC('odom_severity'), 'seed': LC('seed'),
+                'scan_source': '/scan_self_filtered'})
+    acc2 = _inc('sewer_manipulation', 'inspection.launch.py', {'record': LC('record'), 'self_filter': 'false'})
     mission = _inc('sewer_bringup', 'mission_manager.launch.py',
                    {'network': net, 'require_manipulator': LC('require_manipulator'),
                     'init_timeout': LC('init_timeout')})
     return LaunchDescription(args + [
         sim,
+        TimerAction(period=20.0, actions=[self_filter]),
         TimerAction(period=LC('t_localization'), actions=[loc]),
         TimerAction(period=LC('t_account2'), actions=[acc2]),
         TimerAction(period=LC('t_mission'), actions=[mission]),

@@ -180,8 +180,11 @@ class ManipulationBridge:
             self.pending = (task, now)
             self.ctl.task_id, self.ctl.object_id = task['task_id'], (task['object_id'] or self.ctl.object_id)
             if task['type'] == 'pickup':
-                self.ctl.state, self.ctl.reason = 'approaching', 'waiting for the robot to stop'
-                self.ctl.steps = []
+                # NOTE: the controller's queued steps are NOT cleared: after a failed grasp they are the fold-up that
+                # takes the arm out of the LiDAR plane and the camera's view (clearing it left the arm lowered, which
+                # ended the first Gazebo mission). start_pending() waits for it to finish.
+                self.ctl.state = 'approaching'
+                self.ctl.reason = 'folding the arm' if self.ctl.steps else 'waiting for the robot to stop'
             else:
                 self.disposal_task = task['task_id']
                 self.disposal_object = self.ctl.object_id or ''
@@ -197,6 +200,11 @@ class ManipulationBridge:
     # ------------------------------------------------------------------ control
     def start_pending(self, now):
         task, t_req = self.pending
+        if self.ctl.steps:
+            # still folding up after the previous action: wait for it (and restart the wait-for-rest timer)
+            self.pending = (task, now)
+            self.ctl.reason = 'folding the arm'
+            return
         if not self.base_at_rest(now):
             if now - t_req > self.wait_max:
                 self.pending = None
@@ -242,6 +250,9 @@ class ManipulationBridge:
             self.work_pose = None
         if self.ctl.state in ('holding', 'idle', 'failed', 'released'):
             self.work_pose = None
+        if (self.pending is None and not self.ctl.steps and self.ctl.state in ('idle', 'released')
+                and not self.ctl.folded()):
+            self.ctl.request({'type': 'stow', 'task_id': self.ctl.task_id or ''}, now)    # watchdog: never stay unfolded
         obj_pose = (lambda name: self.sim.get(name)) if use_sim_pose else None
         return self.ctl.tick(now, self.q, self.sense, obj_pose, self.tray_count)
 
@@ -251,7 +262,7 @@ class ManipulationBridge:
         if st['state'] in ('lifting', 'holding', 'releasing') and self.ctl.obj:
             v['held_dims'] = {k: self.ctl.obj[k] for k in ('length', 'width', 'height')}
         return itf.dumps(itf.manipulation_msg(st['state'], now, st['task_id'], st['object_id'], v, st['reason'],
-                                              st['arm_in_scan_plane']))
+                                              st['arm_in_scan_plane'], st['arm_folded']))
 
     def disposal_json(self, now):
         d = self.ctl.disposal

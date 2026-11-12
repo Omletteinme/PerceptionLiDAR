@@ -185,6 +185,63 @@ def test_failed_grasps_are_reported_and_the_arm_folds_away(kw, reason):
     assert w.ctl.state == 'failed' and not w.ctl.status()['arm_in_scan_plane']
 
 
+def test_a_refused_pickup_folds_an_arm_that_is_not_folded():
+    """First Gazebo mission: a pickup refused at planning time (too wide, unknown object) left the arm wherever it was,
+    lowered in front of the robot, where camera and LiDAR read it as an obstacle. It must now always fold up."""
+    w = FakeArmWorld(size=(0.16, 0.16, 0.06))                          # 16 cm: refused as too wide
+    w.step(3)                                                          # arm in its raw, unfolded pose
+    assert not w.ctl.folded()
+    assert not w.ctl.request({'type': 'pickup', 'task_id': 'T', 'object_id': 'D'}, w.t, w.obj_in_base())
+    assert w.ctl.reason.startswith('too_wide_for_gripper') and w.ctl.steps          # a fold-up is queued
+    assert w.run_until(('failed',), 30)
+    assert w.ctl.folded() and not w.ctl.status()['arm_in_scan_plane'] and w.ctl.status()['arm_folded']
+
+
+def fail_a_grasp(w):
+    """Run a pickup of an absent object until it fails; returns with the fold-up still queued (steps not yet run)."""
+    w.step(5)
+    w.ctl.request({'type': 'stow', 'task_id': 'S'}, w.t)
+    w.run_until(('idle',), 20)
+    w.ctl.request({'type': 'pickup', 'task_id': 'T1', 'object_id': 'D1'}, w.t, w.obj_in_base())
+    for _ in range(2000):
+        w.step()
+        if w.ctl.state == 'failed':
+            return
+
+
+def test_a_new_pickup_never_cancels_the_fold_up_after_a_failure():
+    w = FakeArmWorld(present=False)
+    fail_a_grasp(w)
+    assert w.ctl.state == 'failed' and w.ctl.steps and not w.ctl.status()['arm_folded']
+    n = len(w.ctl.steps)
+    # the Mission Manager retries at once: refused while the arm is still folding, the fold-up keeps running
+    assert not w.ctl.request({'type': 'pickup', 'task_id': 'T9', 'object_id': 'D'}, w.t, w.obj_in_base())
+    assert len(w.ctl.steps) == n
+    assert w.run_until(('failed',), 30) and w.ctl.folded() and w.ctl.status()['arm_folded']
+
+
+def test_a_failure_during_the_fold_up_falls_back_to_a_joint_space_stow():
+    w = FakeArmWorld(present=False)
+    fail_a_grasp(w)
+    assert w.ctl.state == 'failed' and w.ctl._in_retreat
+    w.ctl._fail('controller: arm_timeout (joints did not reach the commanded pose)')      # the fold-up itself failed
+    assert not w.ctl.steps and w.ctl.folded()                                           # stow commanded directly
+    w.step(80)
+    assert not w.ctl.status()['arm_in_scan_plane']
+
+
+def test_fingers_close_until_both_touch_the_object_and_stop_there():
+    """The fingers are ramped shut until contact (not to a width estimated by perception) and the gap ends at the
+    object's real width even when perception over-estimated it by 3 cm."""
+    w = FakeArmWorld(size=(0.06, 0.05, 0.06))
+    real = w.obj_in_base()
+    est = dict(real, width=real['width'] + 0.03, length=real['length'] + 0.03)                # perception is 3 cm off
+    assert w.ctl.request({'type': 'pickup', 'task_id': 'T1', 'object_id': 'D1'}, w.t, est)
+    assert w.run_until(('holding', 'failed'), 60)
+    assert w.ctl.state == 'holding', (w.ctl.reason, w.ctl.verification)
+    assert abs(w.ctl.verification['finger_gap'] - 0.05) < 0.006
+
+
 def test_flickering_contacts_are_not_a_slip():
     """Gazebo publishes contact messages only on steps with contact; with flicker they arrive in bursts."""
     w = FakeArmWorld(flicker=8)                                      # a message every 0.4 s
@@ -201,16 +258,22 @@ def test_a_slipping_object_is_detected():
     assert w.ctl.state == 'failed' and w.ctl.reason in ('object_slipped', 'dropped')
 
 
+def fold(w):
+    """The bridge always stows the arm first; the fake world starts with every joint at zero."""
+    w.ctl.request({'type': 'stow', 'task_id': ''}, w.t)
+    assert w.run_until(('idle',), 30) and w.ctl.folded()
+
+
 def test_impossible_requests_are_refused_without_moving():
     w = FakeArmWorld(size=(0.16, 0.16, 0.06))                          # 16 cm whichever way the gripper turns
-    w.step(3)
+    fold(w)
     q0 = dict(w.q)
     assert not w.ctl.request({'type': 'pickup', 'task_id': 'T', 'object_id': 'D'}, w.t, w.obj_in_base())
     assert w.ctl.reason.startswith('too_wide_for_gripper') and not w.ctl.steps
     w.step(5)
     assert all(abs(w.q[j] - q0[j]) < 1e-9 for j in JOINTS)
     far = FakeArmWorld(robot=(1.5, 0.28, 0.0))                        # object 1 m ahead: out of reach
-    far.step(3)
+    fold(far)
     assert not far.ctl.request({'type': 'pickup', 'task_id': 'T', 'object_id': 'D'}, far.t, far.obj_in_base())
     assert far.ctl.reason.startswith('unreachable')
 
@@ -278,13 +341,16 @@ def test_bridge_waits_for_the_base_to_stop_before_grasping():
     import json as _json
     from sewer_manipulation.manipulation_bridge import ManipulationBridge
     b = ManipulationBridge(None, log=lambda s: None)
-    for n in JOINTS + FINGERS:
-        b.q[n] = 0.0
+    b.q.update({n: 0.0 for n in FINGERS})
+    b.q.update(dict(zip(JOINTS, ik(GEO, GEO.stow))))                   # the arm starts folded (the bridge stows it first)
     b.on_debris(_json.dumps(dict(frame_id='map', stamp=0.0, objects=[
         dict(id='D1', x=2.5, y=0.28, yaw=0.0, size=[0.06, 0.06, 0.06], stamp=0.0)])))
     t, x = 0.0, 1.9
     b.on_pose((x, 0.0, 0.0))
-    b.tick(t)
+    for _ in range(4):                                                 # startup stow completes at once
+        b.tick(t)
+        t += 0.05
+    assert b.ctl.folded()
     b.on_task(_json.dumps(dict(task_id='T1', type='PICKUP', stamp=t, object_id='D1',
                                target=dict(x=2.5, y=0.28, frame_id='map'))), t)
     while x < 2.2:                                                     # still rolling 0.3 m

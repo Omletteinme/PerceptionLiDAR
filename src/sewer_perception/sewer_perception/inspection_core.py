@@ -58,7 +58,11 @@ class InspectionCore:
         return self.manip.get('detail_state', str(self.manip.get('state', '')).lower())
 
     def exclusion(self):
-        return ARM_EXCLUSION if self.arm_state() in ARM_BUSY else None
+        """Ignore the volume in front of the robot while the arm is working OR is not folded (a lowered gripper left
+        there after a failed grasp was tracked as a debris object in the first Gazebo mission). arm_folded is absent
+        in messages from older senders: then only the busy states count."""
+        unfolded = self.manip.get('arm_folded', True) is False or bool(self.manip.get('arm_in_scan_plane'))
+        return ARM_EXCLUSION if (self.arm_state() in ARM_BUSY or unfolded) else None
 
     def on_manipulation(self, s):
         self.manip = s
