@@ -12,8 +12,9 @@ Inputs:
   /joint_states                 arm + finger joint positions (Gazebo JointStatePublisher, SIMULATED)
   /contacts/left_finger, /contacts/right_finger   ros_gz_interfaces/Contacts (finger contact sensors, SIMULATED)
   depth_topic                   depth image: points inside the disposal tray (sensor-based disposal check)
-  /sim/dynamic_poses            tf2_msgs/TFMessage of Gazebo's model poses (SIMULATED STATE, optional,
-                                use_sim_pose:=true): extra evidence for lift and disposal, never for perception
+  /sim/pose/debris_S1 ... S6    tf2_msgs/TFMessage, one topic per debris model (PosePublisher plugin in the world;
+                                SIMULATED STATE, optional, use_sim_pose:=true): extra evidence for lift and disposal,
+                                never for perception
 Outputs:
   arm/<joint>/cmd               std_msgs/Float64 position targets (bridged to Gazebo JointPositionController)
   /manipulation/status, /disposal/status   String JSON
@@ -31,6 +32,8 @@ from sewer_perception.camera_model import CameraModel
 from sewer_perception.ros_utils import image_to_numpy, yaw_of
 
 from .manipulation_bridge import ManipulationBridge
+
+SIM_MODELS = tuple(f'debris_S{i}' for i in range(1, 7))     # the small debris of sewer_inspection.sdf (tested against the scene)
 
 CMD_TOPICS = {'arm_turret_joint': 'arm/turret/cmd', 'arm_shoulder_joint': 'arm/shoulder/cmd',
               'arm_elbow_joint': 'arm/elbow/cmd', 'arm_wrist_joint': 'arm/wrist/cmd',
@@ -73,7 +76,9 @@ class ManipulationNode(Node):
             self.get_logger().error('ros_gz_interfaces missing: no finger contacts, every grasp will fail verification')
         if self.use_sim_pose:
             from tf2_msgs.msg import TFMessage
-            self.create_subscription(TFMessage, '/sim/dynamic_poses', self.on_sim_poses, 10)
+            for name in SIM_MODELS:               # one topic per debris model: the model name is in the topic name
+                self.create_subscription(TFMessage, f'/sim/pose/{name}',
+                                         lambda m, n=name: self.on_sim_pose(n, m), 10)
         self.create_timer(0.05, self.tick)
         self.create_timer(0.2, self.publish_status)
 
@@ -94,10 +99,10 @@ class ManipulationNode(Node):
         for c in m.contacts:
             self.b.on_contact(side, c.collision1.name, c.collision2.name, t)
 
-    def on_sim_poses(self, m):
-        for tr in m.transforms:
-            v = tr.transform.translation
-            self.b.on_sim_pose(tr.child_frame_id, (v.x, v.y, v.z))
+    def on_sim_pose(self, name, m):
+        if m.transforms:
+            v = m.transforms[-1].transform.translation
+            self.b.on_sim_pose(name, (v.x, v.y, v.z))
 
     def on_depth(self, m):
         if self.b.pose is None:

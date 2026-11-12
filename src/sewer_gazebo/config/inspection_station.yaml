@@ -11,7 +11,7 @@ approach:
   y: 0.0
   yaw: 3.1416
 ignore_zone:
-  x_min: -0.51
-  x_max: -0.17
-  y_min: -0.22
-  y_max: 0.22
+  x_min: -0.65
+  x_max: -0.03
+  y_min: -0.36
+  y_max: 0.36

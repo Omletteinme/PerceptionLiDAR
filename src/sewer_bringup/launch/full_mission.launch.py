@@ -2,6 +2,7 @@
 
   ros2 launch sewer_bringup full_mission.launch.py                       # headless, clean
   ros2 launch sewer_bringup full_mission.launch.py headless:=false       # with the Gazebo window (demo)
+  ros2 launch sewer_bringup full_mission.launch.py headless:=false rviz:=true   # + RViz mission view (live map, markers)
   ros2 launch sewer_bringup full_mission.launch.py disturbed:=true severity:=2.0 odom_disturbed:=true odom_severity:=2.0
 
 Starts, in this order (same sequence and waits as tests/account2_live_check.sh, which was run on the laptop):
@@ -44,6 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument('odom_severity', default_value='1.0'),
         DeclareLaunchArgument('seed', default_value='0'),
         DeclareLaunchArgument('record', default_value='false'),
+        DeclareLaunchArgument('rviz', default_value='false'),
         DeclareLaunchArgument('require_manipulator', default_value='true'),
         DeclareLaunchArgument('init_timeout', default_value='30.0'),
         DeclareLaunchArgument('t_localization', default_value='35.0'),
@@ -64,8 +66,12 @@ def generate_launch_description():
     mission = _inc('sewer_bringup', 'mission_manager.launch.py',
                    {'network': net, 'require_manipulator': LC('require_manipulator'),
                     'init_timeout': LC('init_timeout')})
+    # live mission view: map server, static transform and RViz with config/mission.rviz (live map, coverage, detections,
+    # mission state). rviz:=true needs a display (WSLg); without it the topics are still published.
+    view = _inc('sewer_bringup', 'view_b.launch.py', {'rviz': LC('rviz'), 'network': net, 'rviz_config': 'mission.rviz'})
     return LaunchDescription(args + [
         sim,
+        TimerAction(period=25.0, actions=[view]),
         TimerAction(period=20.0, actions=[self_filter]),
         TimerAction(period=LC('t_localization'), actions=[loc]),
         TimerAction(period=LC('t_account2'), actions=[acc2]),

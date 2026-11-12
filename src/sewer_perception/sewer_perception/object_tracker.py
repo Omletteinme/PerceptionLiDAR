@@ -226,6 +226,17 @@ class DebrisTracker:
             tid = self.aliases[tid]
         return next((t for t in self.tracks if t.id == tid), None)
 
+    def aliases_of(self, tid):
+        """IDs of tracks that were merged into track `tid` (directly or through other merges)."""
+        out = []
+        for b in self.aliases:
+            t = b
+            while t in self.aliases:
+                t = self.aliases[t]
+            if t == tid:
+                out.append(b)
+        return sorted(out)
+
     def set_state(self, tid, state):
         t = self.get(tid)
         if t is not None:

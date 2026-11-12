@@ -19,6 +19,9 @@ Outputs:
   /mission/task    std_msgs/String (JSON)   MissionTask (PICKUP / DISPOSE / STOP ...), published once per request
   /mission/report  std_msgs/String (JSON)   final-report structure, every 2 s and once on MISSION_COMPLETE / SAFE_STOP
   coverage/status  std_msgs/String (JSON)   CoverageTracker.summary()
+  /exploration/status  std_msgs/String (JSON)  the explorer's state, reason and coverage (explorer runs inside the manager)
+  /exploration/map nav_msgs/OccupancyGrid   the live map: unknown until a corridor stretch is explored, 1 Hz, latched
+  /mission/markers visualization_msgs/MarkerArray  coverage bins, target, disposal station, mission state text (RViz)
 Malformed or non-map-frame messages are dropped and listed under input_errors in the report.
 """
 import json
@@ -27,13 +30,15 @@ import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseWithCovarianceStamped
-from nav_msgs.msg import Path
+from geometry_msgs.msg import Point, PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid, Path
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from std_msgs.msg import Float32, String
+from std_msgs.msg import ColorRGBA, Float32, String
+from visualization_msgs.msg import Marker, MarkerArray
 
 from sewer_localization.map_utils import OccupancyMap
+from . import mission_view as mv
 from .graph import Graph
 from .mission_interfaces import SchemaError, parse_debris, parse_defects, parse_disposal, parse_manipulation
 from .mission_manager import TERMINAL, MissionManager, MissionParams
@@ -92,8 +97,12 @@ class MissionManagerNode(Node):
         self.task_pub = self.create_publisher(String, '/mission/task', latched)
         self.report_pub = self.create_publisher(String, '/mission/report', latched)
         self.cov_pub = self.create_publisher(String, 'coverage/status', 10)
+        self.map_pub = self.create_publisher(OccupancyGrid, '/exploration/map', latched)
+        self.marker_pub = self.create_publisher(MarkerArray, '/mission/markers', 10)
+        self.expl_pub = self.create_publisher(String, '/exploration/status', 10)
         self.create_timer(0.5, self.step)
         self.create_timer(2.0, self.publish_report)
+        self.create_timer(1.0, self.publish_view)
         self.get_logger().info(f'mission manager: home={self.mm.home} station={self.mm.station_xy.tolist()}')
 
     # ------------------------------------------------------------------ inputs
@@ -182,6 +191,82 @@ class MissionManagerNode(Node):
             self.get_logger().info('mission report written: ' + ', '.join(files))
         except Exception as e:                     # never let reporting take the node down
             self.get_logger().error(f'could not write the mission report to {out}: {e}')
+
+    def publish_view(self):
+        """The live map and the markers for RViz (see mission_view.py); never allowed to take the node down."""
+        try:
+            stamp = self.get_clock().now().to_msg()
+            tr = self.mm.explorer.tracker
+            cov = tr.summary()
+            grid = mv.known_grid(self.omap, self.graph, tr)
+            g = OccupancyGrid()
+            g.header.stamp, g.header.frame_id = stamp, 'map'
+            g.info.resolution, g.info.width, g.info.height = float(self.omap.res), int(self.omap.w), int(self.omap.h)
+            g.info.origin.position.x, g.info.origin.position.y = float(self.omap.x0), float(self.omap.y0)
+            g.info.origin.orientation.w = 1.0
+            g.data = grid.ravel().tolist()
+            self.map_pub.publish(g)
+            self.expl_pub.publish(String(data=json.dumps(dict(
+                t=sec(stamp), state=self.mm.explorer.state, reason=self.mm.explorer.reason,
+                coverage=cov.get('coverage'), explored_m=cov.get('explored_m'), accessible_m=cov.get('accessible_m'),
+                blocked_m=cov.get('blocked_m'), known_fraction=round(mv.known_fraction(grid), 3)))))
+            self.marker_pub.publish(self._markers(stamp, tr, cov))
+        except Exception as e:
+            self.get_logger().warn(f'view update failed: {e}', throttle_duration_sec=10.0)
+
+    @staticmethod
+    def _rgba(c, a=1.0):
+        return ColorRGBA(r=float(c[0]), g=float(c[1]), b=float(c[2]), a=float(a))
+
+    def _markers(self, stamp, tr, cov):
+        arr = MarkerArray()
+        head = lambda mk, ns, i, typ: (setattr(mk.header, 'stamp', stamp), setattr(mk.header, 'frame_id', 'map'),    # noqa: E731
+                                       setattr(mk, 'ns', ns), setattr(mk, 'id', i), setattr(mk, 'type', typ),
+                                       setattr(mk, 'action', Marker.ADD), setattr(mk.pose.orientation, 'w', 1.0))
+        # coverage: every corridor bin coloured by state (explored green, unexplored grey, blocked red, skipped orange)
+        for i, (e, segs) in enumerate(mv.bin_segments(self.graph, tr)):
+            mk = Marker()
+            head(mk, 'coverage', i, Marker.LINE_LIST)
+            mk.scale.x = 0.12
+            for p0, p1, st in segs:
+                for q in (p0, p1):
+                    mk.points.append(Point(x=float(q[0]), y=float(q[1]), z=0.03))
+                    mk.colors.append(self._rgba(mv.BIN_COLOURS.get(st, (0.3, 0.3, 0.3)), 0.9))
+            arr.markers.append(mk)
+        # disposal station
+        sx, sy = (float(v) for v in self.mm.station_xy)
+        mk = Marker()
+        head(mk, 'station', 0, Marker.CUBE)
+        mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = sx, sy, 0.05
+        mk.scale.x = mk.scale.y = 0.3
+        mk.scale.z = 0.1
+        mk.color = self._rgba((0.2, 0.6, 1.0), 0.8)
+        arr.markers.append(mk)
+        # current target
+        tgt = self.mm.target
+        mk = Marker()
+        head(mk, 'target', 0, Marker.SPHERE)
+        if tgt:
+            ax, ay = (float(v) for v in tgt['approach'][:2])
+            mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = ax, ay, 0.1
+            mk.scale.x = mk.scale.y = mk.scale.z = 0.2
+            mk.color = self._rgba((1.0, 0.9, 0.1), 0.9)
+        else:
+            mk.action = Marker.DELETE
+        arr.markers.append(mk)
+        # mission state text above the robot (or the station until a pose is known)
+        px, py = self.pose if self.pose is not None else (sx, sy)
+        mk = Marker()
+        head(mk, 'state', 0, Marker.TEXT_VIEW_FACING)
+        mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = float(px), float(py), 1.4
+        mk.scale.z = 0.28
+        mk.color = self._rgba(mv.state_colour(self.mm.state))
+        n_rem, n_fail = len(self.mm.removed), len(self.mm.failed)
+        cov_pct = 100.0 * float(cov.get('coverage') or 0.0)
+        mk.text = (f'{self.mm.state}\n{(self.mm.reason or "")[:60]}\n'
+                   f'covered {cov_pct:.0f} %   removed {n_rem}   failed {n_fail}   health {self.health}')
+        arr.markers.append(mk)
+        return arr
 
     def publish_report(self):
         now = sec(self.get_clock().now().to_msg())

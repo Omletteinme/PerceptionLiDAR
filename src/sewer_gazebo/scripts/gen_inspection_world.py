@@ -54,11 +54,19 @@ def small_debris_xml():
         g = geom(s['kind'], s['size'])
         friction = ('<surface><friction><ode><mu>1.2</mu><mu2>1.2</mu2></ode></friction>'
                     '<contact><ode><kp>1e5</kp><kd>10</kd><min_depth>0.001</min_depth></ode></contact></surface>')
+        # SIMULATED STATE for evaluation / disposal verification: one pose publisher per model, on /model/<name>/pose
+        # (bridged to /sim/pose/<name> by config/bridge_inspection.yaml). The shared /dynamic_pose/info topic loses the
+        # model names in the ROS bridge (child_frame_id stays empty), so nobody could tell which pose was which object.
+        pub = ('<plugin filename="gz-sim-pose-publisher-system" name="gz::sim::systems::PosePublisher">'
+               '<publish_link_pose>false</publish_link_pose><publish_model_pose>true</publish_model_pose>'
+               '<publish_nested_model_pose>false</publish_nested_model_pose>'
+               '<use_pose_vector_msg>true</use_pose_vector_msg><update_frequency>10</update_frequency></plugin>')
         out.append(f'''    <model name="debris_{s['id']}"><pose>{s['x']:.3f} {s['y']:.3f} {sz / 2 + 0.001:.4f} 0 0 {s['yaw']:.4f}</pose>
       <link name="link">{inertia_xml(s['kind'], s['mass'], s['size'])}
         <collision name="collision">{g}{friction}</collision>
         <visual name="visual">{g}{material(s['rgb'])}</visual>
-      </link></model>''')
+      </link>
+      {pub}</model>''')
     return '\n'.join(out)
 
 
@@ -117,7 +125,7 @@ def station_config():
     """A-PRIORI mission configuration (like the network graph, not ground truth): where the disposal tray is, where
     the robot stops to drop into it, and the zone perception ignores (the tray is infrastructure, not debris)."""
     d = sc.DISPOSAL
-    m = 0.06
+    m = 0.20       # was 0.06: in Gazebo the tray rim, seen from 2.4 m with pose error, produced false 'debris' just outside
     return dict(comment='Disposal station: a-priori configuration (Account 1 navigates to approach; Account 2 drops/verifies).',
                 tray=dict(x_min=d['x_min'], x_max=d['x_max'], y_min=d['y_min'], y_max=d['y_max'], rim_h=d['rim_h']),
                 approach=dict(x=d['approach']['x'], y=d['approach']['y'], yaw=round(d['approach']['yaw'], 4)),

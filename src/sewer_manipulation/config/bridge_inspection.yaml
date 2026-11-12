@@ -9,5 +9,12 @@
 - {ros_topic_name: arm/wrist_yaw/cmd, gz_topic_name: arm/wrist_yaw/cmd, ros_type_name: std_msgs/msg/Float64, gz_type_name: gz.msgs.Double, direction: ROS_TO_GZ}
 - {ros_topic_name: arm/left_finger/cmd, gz_topic_name: arm/left_finger/cmd, ros_type_name: std_msgs/msg/Float64, gz_type_name: gz.msgs.Double, direction: ROS_TO_GZ}
 - {ros_topic_name: arm/right_finger/cmd, gz_topic_name: arm/right_finger/cmd, ros_type_name: std_msgs/msg/Float64, gz_type_name: gz.msgs.Double, direction: ROS_TO_GZ}
-# SIMULATED STATE (optional evidence for lift/disposal verification only; never a perception input)
-- {ros_topic_name: sim/dynamic_poses, gz_topic_name: /world/sewer_network/dynamic_pose/info, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+# SIMULATED STATE (optional evidence for lift/disposal verification only; never a perception input).
+# One pose per debris model (PosePublisher plugin in each model, see gen_inspection_world.py): the model name is in the
+# topic name. The shared /world/.../dynamic_pose/info topic cannot be used: ros_gz drops the names (empty child_frame_id).
+- {ros_topic_name: sim/pose/debris_S1, gz_topic_name: /model/debris_S1/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+- {ros_topic_name: sim/pose/debris_S2, gz_topic_name: /model/debris_S2/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+- {ros_topic_name: sim/pose/debris_S3, gz_topic_name: /model/debris_S3/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+- {ros_topic_name: sim/pose/debris_S4, gz_topic_name: /model/debris_S4/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+- {ros_topic_name: sim/pose/debris_S5, gz_topic_name: /model/debris_S5/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}
+- {ros_topic_name: sim/pose/debris_S6, gz_topic_name: /model/debris_S6/pose, ros_type_name: tf2_msgs/msg/TFMessage, gz_type_name: gz.msgs.Pose_V, direction: GZ_TO_ROS}

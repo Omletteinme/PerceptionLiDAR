@@ -70,9 +70,11 @@ def _match(dets, truths, dist_fn):
     return m
 
 
-def score_debris(msg, truth, observed=None):
-    """observed: optional set of truth ids that were actually in the camera's view (recall over seen objects)."""
-    tr = truth_objects(truth)
+def score_debris(msg, truth, observed=None, removed=()):
+    """observed: optional set of truth ids that were actually in the camera's view (recall over seen objects).
+    removed: truth ids the robot already took away (they are in the tray, so perception no longer lists them): leave
+    them out of the truth instead of counting them as misses."""
+    tr = [t for t in truth_objects(truth) if t['id'] not in set(removed)]
     dets = [o for o in msg['objects'] if o.get('state', 'confirmed') in ('confirmed', 'missing')]
 
     def dist(d, t):
@@ -178,9 +180,13 @@ def main():
     ap.add_argument('defects')
     ap.add_argument('--truth', default=TRUTH)
     ap.add_argument('--out')
+    ap.add_argument('--removed', default='', help='comma-separated truth ids already removed (in the tray): they are no '
+                    'longer published, so they are not counted as misses')
     a = ap.parse_args()
     truth = load_truth(a.truth)
-    res = dict(debris=score_debris(_load_msg(a.debris), truth), defects=score_defects(_load_msg(a.defects), truth))
+    removed = {s for s in a.removed.split(',') if s}
+    res = dict(debris=score_debris(_load_msg(a.debris), truth, removed=removed),
+               defects=score_defects(_load_msg(a.defects), truth))
     txt = json.dumps(res, indent=1)
     print(txt)
     if a.out:

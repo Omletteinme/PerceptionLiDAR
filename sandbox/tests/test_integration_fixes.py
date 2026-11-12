@@ -1,0 +1,146 @@
+"""Tests for the fixes that came out of the first Gazebo run of the integrated mission (no ROS, no Gazebo)."""
+import json
+import math
+import os
+import re
+import sys
+
+import numpy as np
+import pytest
+import yaml
+
+import sim2d
+from sewer_localization.map_utils import OccupancyMap
+from sewer_manipulation.manipulation_bridge import ManipulationBridge
+from sewer_perception.debris_detector import DebrisParams, is_sheet
+from sewer_perception.object_tracker import DebrisTracker, Track
+from sewer_planning import mission_view as mv
+from sewer_planning.coverage_tracker import CoverageTracker
+from sewer_planning.graph import Graph
+
+GZ = sim2d.GAZEBO_PKG
+SCRIPTS = os.path.join(GZ, 'scripts')
+
+
+def _box(L, W, H, n=400, seed=0):
+    r = np.random.default_rng(seed)
+    return np.column_stack([r.uniform(-L / 2, L / 2, n) + 5.0, r.uniform(-W / 2, W / 2, n) + 2.0, r.uniform(0.0, H, n)])
+
+
+# ------------------------------------------------------------------ perception
+def test_thin_tall_clusters_are_wall_smear_not_debris():
+    p = DebrisParams()
+    smear = _box(0.26, 0.019, 0.62)                       # D2 of the first Gazebo run
+    assert is_sheet(smear, 0.0, 0.62, p)
+    assert not is_sheet(_box(0.06, 0.06, 0.06), 0.0, 0.06, p)       # a can on the floor
+    assert not is_sheet(_box(0.50, 0.60, 0.50), 0.0, 0.50, p)       # a debris pile
+    assert not is_sheet(_box(0.18, 0.02, 0.04), 0.0, 0.04, p)       # thin but low (a tray rim): handled by the ignore zone
+
+
+def test_tray_ignore_zone_covers_the_rim_seen_with_pose_error():
+    st = yaml.safe_load(open(os.path.join(GZ, 'config', 'inspection_station.yaml')))
+    z, tray = st['ignore_zone'], st['tray']
+    assert z['y_min'] <= -0.36 + 1e-6 and z['y_max'] >= 0.36 - 1e-6        # D4 of the first run lay at y = -0.31
+    assert z['x_min'] < tray['x_min'] - 0.15 and z['x_max'] > tray['x_max'] + 0.15
+    sys.path.insert(0, SCRIPTS)
+    import gen_inspection_world as gw
+    assert {k: round(v, 3) for k, v in gw.station_config()['ignore_zone'].items()} == z      # yaml = generator
+
+
+def test_merged_tracks_keep_their_old_id_as_an_alias():
+    tr = DebrisTracker()
+    a = Track(id='D11', first_seen=1.0, last_seen=5.0)
+    b = Track(id='D15', first_seen=2.0, last_seen=5.0)
+    a.cells[(1, 1)] = [1, 0.05, True]
+    b.cells[(5, 5)] = [1, 0.05, True]
+    tr.tracks = [a, b]
+    tr.absorb(a, b)
+    tr.tracks = [t for t in tr.tracks if t.state != 'merged']
+    assert tr.aliases_of('D11') == ['D15'] and tr.get('D15') is a and tr.aliases_of('D15') == []
+
+
+def test_bridge_resolves_a_task_for_an_id_that_was_merged_away():
+    b = ManipulationBridge(None, log=lambda s: None)
+    b.on_pose((2.0, 0.0, 0.0))
+    b.on_debris(json.dumps(dict(frame_id='map', stamp=1.0, objects=[
+        dict(id='D11', x=2.5, y=0.28, yaw=0.0, size=[0.06, 0.06, 0.06], stamp=1.0, aliases=['D15'])])))
+    # the target position is far from D11 (so the old 'one object within 0.25 m' fallback cannot find it): only the alias can
+    o = b.object_in_base('D15', 2.0, target=dict(x=9.0, y=9.0))
+    assert o is not None and abs(o['x'] - 0.5) < 1e-6
+    assert b.object_in_base('D99', 2.0, target=dict(x=9.0, y=9.0)) is None
+
+
+def test_arm_status_message_carries_arm_folded_and_unfolded_arm_is_masked():
+    from sewer_perception.inspection_core import InspectionCore
+    from sewer_perception import interfaces as itf
+    assert itf.manipulation_msg('failed', 1.0, arm_folded=False)['arm_folded'] is False
+    assert itf.manipulation_msg('idle', 1.0)['arm_folded'] is True
+    prior = OccupancyMap.load(os.path.join(GZ, 'maps', 'sewer_map_v2'))
+    g = Graph.load(os.path.join(GZ, 'config', 'network_graph_v2.yaml'))
+    core = InspectionCore(prior, g.nodes, g.edges)
+    assert core.exclusion() is None
+    core.on_manipulation(itf.manipulation_msg('failed', 1.0, arm_in_scan_plane=False, arm_folded=False))
+    assert core.exclusion() is not None                    # state 'failed' is not a busy state, the unfolded arm still counts
+    core.on_manipulation(itf.manipulation_msg('failed', 2.0, arm_in_scan_plane=False, arm_folded=True))
+    assert core.exclusion() is None
+    core.on_manipulation(itf.manipulation_msg('idle', 3.0, arm_in_scan_plane=True, arm_folded=True))
+    assert core.exclusion() is not None
+
+
+# ------------------------------------------------------------------ simulated poses
+def test_every_debris_model_has_a_pose_publisher_a_bridge_entry_and_a_subscription():
+    sys.path.insert(0, SCRIPTS)
+    import inspection_scene as sc
+    ids = [f"debris_{s['id']}" for s in sc.SMALL_DEBRIS]
+    world = open(os.path.join(GZ, 'worlds', 'sewer_inspection.sdf')).read()
+    bridge = yaml.safe_load(open(os.path.join(GZ, '..', 'sewer_manipulation', 'config', 'bridge_inspection.yaml')))
+    topics = {b['ros_topic_name']: b['gz_topic_name'] for b in bridge}
+    for name in ids:
+        model = re.search(rf'<model name="{name}">.*?</model>', world, re.S).group(0)
+        assert 'gz-sim-pose-publisher-system' in model and '<use_pose_vector_msg>true' in model, name
+        assert topics[f'sim/pose/{name}'] == f'/model/{name}/pose', name
+    pytest.importorskip('rclpy')
+    from sewer_manipulation.manipulation_node import SIM_MODELS
+    assert list(SIM_MODELS) == ids
+
+
+# ------------------------------------------------------------------ live mission view
+@pytest.fixture(scope='module')
+def net():
+    g = Graph.load(os.path.join(GZ, 'config', 'network_graph_v2.yaml'))
+    return g, OccupancyMap.load(os.path.join(GZ, 'maps', 'sewer_map_v2'))
+
+
+def test_the_live_map_is_unknown_until_corridors_are_explored(net):
+    g, omap = net
+    tr = CoverageTracker(g)
+    grid = mv.known_grid(omap, g, tr)
+    assert (grid == mv.UNKNOWN).all() and mv.known_fraction(grid) == 0.0
+    for x in np.arange(0.0, 6.0, 0.25):                                   # drive from A along the entry corridor
+        tr.update_pose(float(x), 0.0, 0.0, True)
+    grid = mv.known_grid(omap, g, tr)
+    i, j, _ = omap.cells(np.array([3.0]), np.array([0.0]))
+    assert grid[j[0], i[0]] == mv.FREE                                    # explored corridor floor: known and free
+    i, j, _ = omap.cells(np.array([3.0]), np.array([0.6]))
+    assert grid[j[0], i[0]] == mv.OCCUPIED                                # its wall is drawn too
+    i, j, _ = omap.cells(np.array([14.0, 3.0]), np.array([6.0, 0.0]))
+    assert grid[j[0], i[0]] == mv.UNKNOWN                                 # an unexplored corridor stays unknown
+    assert 0.0 < mv.known_fraction(grid) < 0.2
+    more = mv.known_fraction(grid)
+    for x in np.arange(6.0, 8.0, 0.25):
+        tr.update_pose(float(x), 0.0, 0.0, True)
+    assert mv.known_fraction(mv.known_grid(omap, g, tr)) > more           # the map keeps filling in
+
+
+def test_blocked_stretches_are_occupied_and_coverage_segments_cover_every_corridor(net):
+    g, omap = net
+    tr = CoverageTracker(g)
+    status = {'J1-J4': dict(gap=0.0, blocked=True, s_min=3.5, s_max=4.0, offset=0.0, observed=1.0, cells=50)}
+    tr.set_status(status)
+    grid = mv.known_grid(omap, g, tr)
+    blocked = [s for e, segs in mv.bin_segments(g, tr) if Graph.key(e) == 'J1-J4' for _, _, s in segs]
+    assert 'blocked' in blocked
+    assert (grid == mv.OCCUPIED).any()                                    # the blocked bins are drawn as obstacles
+    segs = mv.bin_segments(g, tr)
+    assert len(segs) == len(g.edges) and all(len(s) > 0 for _, s in segs)
+    assert mv.state_colour('SAFE_STOP')[0] == 1.0 and mv.state_colour('EXPLORE') == mv.DEFAULT_STATE_COLOUR

@@ -203,6 +203,7 @@ class InspectionCore:
                 feas = dict(feas, graspable=False, reasons=['height_unknown_lidar_only'])
             if tr.state != 'confirmed' and feas['graspable']:
                 feas = dict(feas, graspable=False, reasons=[f'state_{tr.state}'])
-            objs.append(itf.debris_object(tr, feas, obstruction(obj, self.nodes, self.edges), self.limits.max_width))
+            objs.append(itf.debris_object(tr, feas, obstruction(obj, self.nodes, self.edges), self.limits.max_width,
+                                          aliases=self.tracker.aliases_of(tr.id)))
         return (itf.debris_msg(objs, stamp),
                 itf.defects_msg([itf.defect_item(x) for x in self.defects.items], stamp))

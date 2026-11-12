@@ -65,8 +65,9 @@ def grasp_score(feas, width, sigma, max_width):
     return round(max(0.0, min(1.0, 1.0 - (width + sigma) / max_width)) * 0.8 + 0.2, 3)
 
 
-def debris_object(track, feas, obstr, max_width=0.09, evidence=''):
-    """One /perception/debris entry from an object_tracker.Track, its feasibility and obstruction dicts."""
+def debris_object(track, feas, obstr, max_width=0.09, evidence='', aliases=()):
+    """One /perception/debris entry from an object_tracker.Track, its feasibility and obstruction dicts.
+    `aliases`: IDs of tracks merged into this one (the consumers of the older IDs can still resolve them)."""
     g = track.geometry()
     rb = track.rel_base
     lower = bool(g['height_is_lower_bound'])
@@ -80,7 +81,7 @@ def debris_object(track, feas, obstr, max_width=0.09, evidence=''):
         grasp_score=grasp_score(feas, g['width'], size_sigma[1], max_width), stamp=_r(track.last_seen),
         evidence=evidence,
         # extra (Account 2 details)
-        state=track.state, shape=g['shape'], height_is_lower_bound=lower,
+        state=track.state, shape=g['shape'], height_is_lower_bound=lower, aliases=list(aliases),
         feasibility=dict(reasons=feas['reasons'], grasp_width=feas['grasp_width'], est_mass_kg=feas['est_mass_kg'],
                          approach_poses=feas['approach_poses']),
         obstruction_detail=obstr, n_frames=int(track.hits), first_seen=_r(track.first_seen), sources=sorted(track.sources),

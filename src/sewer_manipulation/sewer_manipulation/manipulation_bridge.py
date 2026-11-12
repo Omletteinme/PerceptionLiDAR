@@ -116,6 +116,9 @@ class ManipulationBridge:
            there; odometry over the last metre does not (found by the end-to-end mission test);
         3. its map pose (perception's, else the task target) transformed with the current estimate."""
         o = self.debris.get(oid)
+        if o is None:
+            # perception merged this track into an older one: the merged object lists the old ID as an alias
+            o = next((d for d in self.debris.values() if oid in d.get('aliases', ())), None)
         if o is None and target and 'x' in target:
             # the ID may have changed (perception merged two tracks of the same object): use the object perception
             # now reports at the target position, if there is exactly one within 0.25 m

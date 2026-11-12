@@ -6,6 +6,7 @@ The true pose comes from /ground_truth/odom (frame `world`, tied to `map` by an 
 below). That is for visualization and evaluation only: the localizers never read it.
 
   network:=sewer_network_v2   show the v2 prior map
+  rviz_config:=mission.rviz   the mission view (live map, coverage, detections, mission state) instead of this view
   rviz:=false   start only the map server and the static transform (e.g. headless checks)
 """
 import os
@@ -21,7 +22,8 @@ from launch_ros.actions import Node
 def _setup(context):
     sfx = LaunchConfiguration('network').perform(context)[len('sewer_network'):]
     map_yaml = os.path.join(get_package_share_directory('sewer_gazebo'), 'maps', f'sewer_map{sfx}.yaml')
-    rviz_cfg = os.path.join(get_package_share_directory('sewer_bringup'), 'config', 'view_b.rviz')
+    rviz_cfg = os.path.join(get_package_share_directory('sewer_bringup'), 'config',
+                            LaunchConfiguration('rviz_config').perform(context))
     return [
         # Nav2 infrastructure: serves the a-priori map on /map
         Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
@@ -43,5 +45,6 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('network', default_value='sewer_network'),
+        DeclareLaunchArgument('rviz_config', default_value='view_b.rviz'),
         OpaqueFunction(function=_setup),
     ])
