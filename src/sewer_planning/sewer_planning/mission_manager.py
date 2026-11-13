@@ -46,6 +46,8 @@ class MissionParams:
     require_manipulator: bool = True    # wait for manipulation IDLE in INITIALIZE (else inspection only)
     init_timeout: float = 20.0          # [s] then continue without the manipulator (reported), or SAFE_STOP without pose
     arrive_tol: float = 0.25            # [m]
+    align_tol: float = 0.08             # heading error allowed at a debris stand-off point [rad] (the arm aborts if the
+                                        # base turns more than 0.10 rad during a grasp, so start it well aligned)
     pose_timeout: float = 2.0           # estimated pose older than this -> SAFE_STOP
     manip_timeout: float = 5.0          # manipulation status older than this while carrying -> SAFE_STOP
     pickup_timeout: float = 30.0        # [s] from PICKUP request to HOLDING
@@ -125,9 +127,11 @@ class MissionManager:
 
     # ------------------------------------------------------------------ main loop
     def tick(self, now, xy=None, pose_stamp=None, cov=None, R=0.9, health='RELIABLE', status=None,
-             debris=None, defects=None, manip=None, disposal=None):
-        """One decision step. xy = ESTIMATED (x, y) in the map frame; debris/defects = parsed records (lists)."""
+             debris=None, defects=None, manip=None, disposal=None, yaw=None):
+        """One decision step. xy = ESTIMATED (x, y) in the map frame; debris/defects = parsed records (lists);
+        yaw = ESTIMATED heading (None = unknown: the heading is then not checked at the stand-off point)."""
         status = status or {}
+        self.yaw = yaw
         if self.t0 is None:
             self.t0, self.t_state = now, now
         if HEALTH_LEVEL.get(health, 2) <= HEALTH_LEVEL[self.p.detections_max_health]:
@@ -176,7 +180,8 @@ class MissionManager:
                 self._go(now, self.resume_state or EXPLORE, 'localization recovered')
 
         # the robot's own traversals override blockages it has already driven through (Explorer.effective_status)
-        self.explorer.observe(xy, trusted=health != 'CRITICAL')
+        if xy is not None:        # INITIALIZE may run before the first pose estimate exists (a short start-up delay)
+            self.explorer.observe(xy, trusted=health != 'CRITICAL')
         status = self.explorer.effective_status(status)
         handler = getattr(self, '_s_' + self.state.lower())
         handler(now, xy, cov, R, health, status, out)
@@ -274,7 +279,10 @@ class MissionManager:
             self._go(now, PRIORITIZE_TASKS, f"target {t['id']} lost (stale detection)")
             return self._s_prioritize_tasks(now, xy, cov, R, health, status, out)
         goal = self.g.point(t['edge'], t['s'])
-        if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol:
+        want = t['approach']['yaw']
+        out['route_yaw'] = want       # the follower turns to face the object at the stand-off point (the arm reaches ahead only)
+        facing = self.yaw is None or abs(math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))) < self.p.align_tol
+        if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol and facing:
             self._go(now, PICKUP, f"at stand-off point of {t['id']}")
             return self._s_pickup(now, xy, cov, R, health, status, out, first=True)
         r = plan_to_point(self.model, self.g.locate(*xy), status, R, self.model.initial_covariance(cov),

@@ -144,3 +144,26 @@ def test_blocked_stretches_are_occupied_and_coverage_segments_cover_every_corrid
     segs = mv.bin_segments(g, tr)
     assert len(segs) == len(g.edges) and all(len(s) > 0 for _, s in segs)
     assert mv.state_colour('SAFE_STOP')[0] == 1.0 and mv.state_colour('EXPLORE') == mv.DEFAULT_STATE_COLOUR
+
+
+# ------------------------------------------------------------------ start-up and the short demo mission
+def test_mission_manager_waits_for_the_first_pose_instead_of_crashing(net):
+    """A short start-up delay (full_mission.launch.py) can start the manager before the localizers publish a pose: it
+    crashed in Explorer.observe(None) and the robot never moved (found running the demo)."""
+    from sewer_planning.mission_manager import INITIALIZE, MissionManager, MissionParams
+    from sewer_planning.route_cost import CostParams, RouteModel
+    g, omap = net
+    mm = MissionManager(g, RouteModel(g, omap, CostParams()), params=MissionParams(init_timeout=20.0))
+    out = mm.tick(1.0, None, None, np.eye(2) * 1e-3, 0.9, 'RELIABLE', {}, [], [], None, None)
+    assert out['state'] == INITIALIZE and 'pose' in mm.reason
+    out = mm.tick(2.0, (0.0, 0.0), 2.0, np.eye(2) * 1e-3, 0.9, 'RELIABLE', {}, [], [], None, None)   # a pose arrives
+    assert out['state'] == INITIALIZE                                                               # still waiting for the manipulator
+
+
+def test_demo_graph_is_the_entry_corridor_and_the_first_side_corridor():
+    g = Graph.load(os.path.join(GZ, 'config', 'network_graph_demo.yaml'))
+    assert sorted(g.nodes) == ['A', 'J1', 'J2'] and len(g.edges) == 2 and g.start == 'A'
+    full = Graph.load(os.path.join(GZ, 'config', 'network_graph_v2.yaml'))
+    assert all(g.nodes[k] == full.nodes[k] for k in g.nodes)                                       # same coordinates as v2
+    total = sum(g.length(e) for e in g.edges)
+    assert total == pytest.approx(14.0) and total < 0.3 * sum(full.length(e) for e in full.edges)

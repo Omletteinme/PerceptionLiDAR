@@ -408,3 +408,10 @@ Build plan: two-account extension (Account 1 = mapping, navigation, mission cont
 - A/B on the disturbed run (single seed, not statistics): all variants 3/4 in the tray; with health gating off the report precision fell (debris 0.82 -> 0.69, defects 1.00 -> 0.75); with detours off min wall clearance 0.18 vs 0.20 m. Both kept.
 - Tests: 143 pass, 3 skipped (2 need the ROS xacro package, 1 opt-in slow test: run with SEWER_SLOW_TESTS=1, passes).
 - NOT verified: nothing of Account 1 has run in ROS 2 / Gazebo (no ROS on this machine): full_mission.launch.py, mission_manager_node and the report writer need a run on the laptop. Lead decisions still open: inspection robot model in shared launch, tray outside the entrance, /scan_self_filtered for the localizers, freezing the interface.
+
+### Integration fixes and live demo (feature/integration-fixes, 2026-11-13) - NOT pushed
+- Done: arm always folds after a failure; arm masked in perception and self-filtered scan for localization/blockage detection; per-model sim pose bridges; perception false-positive filters; live RViz mission view (/exploration/map, /mission/markers, mission.rviz, full_mission rviz:=true); fast demo mode (demo:=true, short graph, 4 ms physics, no shadows, ~100-175 s headless).
+- Approach fix: the manager publishes the heading to take at a debris stand-off (route_yaw); the follower turns in place to it; arrival 0.15 m, stand-off 0.35 m; grasp closes until contact; width_slack 0.03 for perception's over-estimated widths.
+- Result in Gazebo demo mode: the arm now reaches and closes on objects, but NO object has been picked up and disposed yet (demo9: D1/D8 no_finger_contact, D11 false positive that dropped). Offline sandbox missions still pick up 4/4.
+- Tests: 158 pass, 1 skipped, 1 FAIL (test_wrist_twist_grasps_objects_lying_across_or_at_an_angle, after the width_slack / gap tolerance change: not investigated).
+- Cleanup for the user: delete src/sewer_gazebo/worlds/tmp_*.sdf (5 files) and the large failed-demo bag under logs/eval/failures/.

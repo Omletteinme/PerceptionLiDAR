@@ -16,3 +16,8 @@ mission_manager:
     w_access: 0.2
     w_grasp: 0.1
     w_unc: 2.0
+    # Stand-off point of a pickup: the object's centre ends up standoff + half its length ahead of the robot. The arm
+    # reaches x 0.25-0.60 m ahead, and the pose estimate is off by about 0.1 m, so aim for the middle (0.4 m) and
+    # accept only a close arrival (the follower's goal_tol is 0.1 m, then it turns to face the object).
+    standoff: 0.35
+    arrive_tol: 0.15

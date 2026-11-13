@@ -3,6 +3,11 @@
   ros2 launch sewer_bringup full_mission.launch.py                       # headless, clean
   ros2 launch sewer_bringup full_mission.launch.py headless:=false       # with the Gazebo window (demo)
   ros2 launch sewer_bringup full_mission.launch.py headless:=false rviz:=true   # + RViz mission view (live map, markers)
+  ros2 launch sewer_bringup full_mission.launch.py speed:=0.35           # the original slow driving speed (default 0.7)
+  ros2 launch sewer_bringup full_mission.launch.py demo:=true            # SHORT mission for a live demo (see below)
+
+demo:=true explores only A - J1 - J2 (14 m of the network: two graspable objects, one too heavy, the narrow obstruction B2,
+wall defects) instead of the whole 53 m: the same world, robot and code, a mission a few times shorter.
   ros2 launch sewer_bringup full_mission.launch.py disturbed:=true severity:=2.0 odom_disturbed:=true odom_severity:=2.0
 
 Starts, in this order (same sequence and waits as tests/account2_live_check.sh, which was run on the laptop):
@@ -26,6 +31,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration as LC
+from launch.substitutions import PythonExpression
 from launch_ros.actions import Node
 
 
@@ -46,11 +52,15 @@ def generate_launch_description():
         DeclareLaunchArgument('seed', default_value='0'),
         DeclareLaunchArgument('record', default_value='false'),
         DeclareLaunchArgument('rviz', default_value='false'),
+        DeclareLaunchArgument('demo', default_value='false',
+                              description='short mission: only the entry corridor and the first side corridor'),
+        DeclareLaunchArgument('speed', default_value='0.7', description='the robot\'s top driving speed [m/s]'),
         DeclareLaunchArgument('require_manipulator', default_value='true'),
         DeclareLaunchArgument('init_timeout', default_value='30.0'),
-        DeclareLaunchArgument('t_localization', default_value='35.0'),
-        DeclareLaunchArgument('t_account2', default_value='47.0'),
-        DeclareLaunchArgument('t_mission', default_value='57.0'),
+        # start-up waits [wall s]: shortened from 35 / 47 / 57 (a demo must not sit idle for a minute)
+        DeclareLaunchArgument('t_localization', default_value='22.0'),
+        DeclareLaunchArgument('t_account2', default_value='30.0'),
+        DeclareLaunchArgument('t_mission', default_value='38.0'),
     ]
     sim = _inc('sewer_manipulation', 'inspection_sim.launch.py',
                {'headless': LC('headless'), 'world': LC('world')})
@@ -65,14 +75,15 @@ def generate_launch_description():
     acc2 = _inc('sewer_manipulation', 'inspection.launch.py', {'record': LC('record'), 'self_filter': 'false'})
     mission = _inc('sewer_bringup', 'mission_manager.launch.py',
                    {'network': net, 'require_manipulator': LC('require_manipulator'),
-                    'init_timeout': LC('init_timeout')})
+                    'init_timeout': LC('init_timeout'), 'vmax': LC('speed'),
+                    'graph': PythonExpression(["'network_graph_demo' if '", LC('demo'), "'.lower() == 'true' else ''"])})
     # live mission view: map server, static transform and RViz with config/mission.rviz (live map, coverage, detections,
     # mission state). rviz:=true needs a display (WSLg); without it the topics are still published.
     view = _inc('sewer_bringup', 'view_b.launch.py', {'rviz': LC('rviz'), 'network': net, 'rviz_config': 'mission.rviz'})
     return LaunchDescription(args + [
         sim,
-        TimerAction(period=25.0, actions=[view]),
-        TimerAction(period=20.0, actions=[self_filter]),
+        TimerAction(period=12.0, actions=[view]),
+        TimerAction(period=12.0, actions=[self_filter]),
         TimerAction(period=LC('t_localization'), actions=[loc]),
         TimerAction(period=LC('t_account2'), actions=[acc2]),
         TimerAction(period=LC('t_mission'), actions=[mission]),

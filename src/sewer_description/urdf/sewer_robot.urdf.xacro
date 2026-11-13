@@ -4,6 +4,10 @@
      IMU and LiDAR sensors, ground-truth pose. Nothing custom lives in this file. -->
 <robot name="sewer_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
+  <!-- RGB camera rate [Hz]: 10 for the classic demo and renders; the integrated mission passes 5 (the simulator is
+       render-bound, every camera frame costs simulated time, and crack detection works at 5 Hz) -->
+  <xacro:arg name="robot_cam_rate" default="10"/>
+
   <!-- Dimensions (metres / kg). Defaults chosen Day 2, see PLAN.md "Decisions made". -->
   <xacro:property name="chassis_l" value="0.30"/>
   <xacro:property name="chassis_w" value="0.18"/>
@@ -215,7 +219,7 @@
   <gazebo reference="camera_link">
     <sensor name="robot_cam" type="camera">
       <always_on>true</always_on>
-      <update_rate>10</update_rate>
+      <update_rate>$(arg robot_cam_rate)</update_rate>
       <topic>robot_cam/image</topic>
       <gz_frame_id>camera_link</gz_frame_id>
       <camera>

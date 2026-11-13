@@ -15,7 +15,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Path
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from std_msgs.msg import String
+from std_msgs.msg import Float64, String
 
 from .pursuit import health_speed_factor, pursuit_target
 
@@ -40,6 +40,10 @@ class RouteFollowerNode(Node):
         self.pose, self.path, self.reached, self.reached_at = None, None, False, None
         self.create_subscription(PoseWithCovarianceStamped, pose_topic, self.on_pose, qos_profile_sensor_data)
         self.create_subscription(Path, 'route', self.on_path, 10)
+        # Optional heading to take at the route's end (the mission manager publishes it for a debris stand-off point:
+        # the arm reaches only ahead of the robot). NaN / never published = any heading, the original behaviour.
+        self.final_yaw, self.yaw_tol = None, float(d('yaw_tol', 0.05).value)
+        self.create_subscription(Float64, 'route_yaw', self.on_route_yaw, 10)
         if health_topic:
             self.create_subscription(String, health_topic, self.on_health, 10)
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -57,6 +61,9 @@ class RouteFollowerNode(Node):
         if state == 'CRITICAL' and self.health != 'CRITICAL':
             self.critical_since = self.get_clock().now()
         self.health = state
+
+    def on_route_yaw(self, m):
+        self.final_yaw = None if math.isnan(m.data) else float(m.data)
 
     def on_path(self, m):
         self.path = np.array([[p.pose.position.x, p.pose.position.y] for p in m.poses]) if m.poses else None
@@ -82,6 +89,12 @@ class RouteFollowerNode(Node):
         goal = pts[-1]
         dist_goal = math.hypot(goal[0] - x, goal[1] - y)
         if dist_goal < self.goal_tol:
+            err = wrap(self.final_yaw - yaw) if self.final_yaw is not None else 0.0
+            if abs(err) > self.yaw_tol:                      # turn in place to face the object before stopping
+                cmd = Twist()
+                cmd.angular.z = math.copysign(max(0.2, min(0.8, 1.5 * abs(err))), err)
+                self.cmd_pub.publish(cmd)
+                return
             self.reached, self.reached_at = True, np.array(goal, float)
             self.get_logger().info('goal reached')
             return self.stop()

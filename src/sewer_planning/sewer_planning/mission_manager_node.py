@@ -25,6 +25,7 @@ Outputs:
 Malformed or non-map-frame messages are dropped and listed under input_errors in the report.
 """
 import json
+import math
 import os
 import time
 
@@ -34,7 +35,7 @@ from geometry_msgs.msg import Point, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Path
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from std_msgs.msg import ColorRGBA, Float32, String
+from std_msgs.msg import ColorRGBA, Float32, Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 from sewer_localization.map_utils import OccupancyMap
@@ -73,13 +74,15 @@ class MissionManagerNode(Node):
         prio = TaskPrioritizer(model, lim, PriorityParams(w_size=float(d('w_size', 0.4).value),
                                                           w_obstruction=float(d('w_obstruction', 0.3).value),
                                                           w_access=float(d('w_access', 0.2).value),
-                                                          w_grasp=float(d('w_grasp', 0.1).value)))
+                                                          w_grasp=float(d('w_grasp', 0.1).value),
+                                                          standoff=float(d('standoff', 0.25).value)))
         station = d('station_xy', [0.0, 0.0]).value if d('use_station_xy', False).value else None
         self.mm = MissionManager(self.graph, model, prioritizer=prio,
                                  params=MissionParams(require_manipulator=bool(d('require_manipulator', True).value),
-                                                      init_timeout=float(d('init_timeout', 20.0).value)),
+                                                      init_timeout=float(d('init_timeout', 20.0).value),
+                                                      arrive_tol=float(d('arrive_tol', 0.25).value)),
                                  station_xy=station)
-        self.pose = self.pose_stamp = self.cov = None
+        self.pose = self.pose_stamp = self.cov = self.yaw = None
         self.R, self.health, self.status = 0.9, 'RELIABLE', {}
         self.new_debris, self.new_defects, self.manip, self.disposal = [], [], None, None
         self.create_subscription(PoseWithCovarianceStamped, pose_topic, self.on_pose, qos_profile_sensor_data)
@@ -93,6 +96,7 @@ class MissionManagerNode(Node):
         self.create_subscription(String, '/disposal/status', self.on_disposal, 10)
         latched = QoSProfile(depth=10, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.path_pub = self.create_publisher(Path, 'route', 10)
+        self.yaw_pub = self.create_publisher(Float64, 'route_yaw', 10)    # heading to take at the route's end (NaN = any)
         self.state_pub = self.create_publisher(String, '/mission/state', 10)
         self.task_pub = self.create_publisher(String, '/mission/task', latched)
         self.report_pub = self.create_publisher(String, '/mission/report', latched)
@@ -113,6 +117,8 @@ class MissionManagerNode(Node):
     def on_pose(self, m):
         c = m.pose.covariance
         self.pose = (m.pose.pose.position.x, m.pose.pose.position.y)
+        q = m.pose.pose.orientation
+        self.yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         self.pose_stamp = sec(m.header.stamp)
         if not self.path_xy or (self.pose[0] - self.path_xy[-1][0]) ** 2 + (self.pose[1] - self.path_xy[-1][1]) ** 2 > 0.04:
             self.path_xy.append(self.pose)
@@ -163,7 +169,7 @@ class MissionManagerNode(Node):
         now = sec(now_msg)
         was_terminal = self.mm.state in TERMINAL
         out = self.mm.tick(now, self.pose, self.pose_stamp, self.cov, self.R, self.health, self.status,
-                           self.new_debris, self.new_defects, self.manip, self.disposal)
+                           self.new_debris, self.new_defects, self.manip, self.disposal, yaw=self.yaw)
         self.new_debris, self.new_defects = [], []
         if out['task'] is not None:
             self.task_pub.publish(String(data=out['task'].to_json()))
@@ -173,6 +179,8 @@ class MissionManagerNode(Node):
             path.header.stamp, path.header.frame_id = now_msg, 'map'
             if out['route']:
                 RoutePlannerNode.fill_path(path, [np.asarray(p, float) for p in out['route']])
+            yaw = out.get('route_yaw')
+            self.yaw_pub.publish(Float64(data=float('nan') if yaw is None else float(yaw)))
             self.path_pub.publish(path)
         self.state_pub.publish(String(data=json.dumps(dict(t=now, state=out['state'], reason=out['reason'],
                                                            target=out['target'], localization=self.health))))
@@ -247,7 +255,7 @@ class MissionManagerNode(Node):
         mk = Marker()
         head(mk, 'target', 0, Marker.SPHERE)
         if tgt:
-            ax, ay = (float(v) for v in tgt['approach'][:2])
+            ax, ay = (float(v) for v in tgt['approach']['xy'])    # the stand-off point (approach = edge, s, yaw, xy)
             mk.pose.position.x, mk.pose.position.y, mk.pose.position.z = ax, ay, 0.1
             mk.scale.x = mk.scale.y = mk.scale.z = 0.2
             mk.color = self._rgba((1.0, 0.9, 0.1), 0.9)

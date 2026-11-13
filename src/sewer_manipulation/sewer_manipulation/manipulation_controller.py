@@ -29,7 +29,7 @@ IGNORE_CONTACT = ('sewer_robot', 'walls', 'floor', 'ground', 'decor')
 
 @dataclass
 class CtlParams:
-    speed: float = 0.10              # finger-centre speed [m/s]
+    speed: float = 0.10              # finger-centre speed [m/s] (0.25 made the real arm time out: its joint controllers lag)
     joint_tol: float = 0.05          # arm joints converged when |q - cmd| < tol [rad]
     move_margin: float = 4.0         # timeout = path time + margin [s]
     above: float = 0.12              # the open gripper is lowered onto the object from this far above it
@@ -37,10 +37,14 @@ class CtlParams:
     squeeze: float = 0.02            # close each finger this far past the expected surface (grip force)
     finger_open_margin: float = 0.02
     gap_tol_lo: float = 0.02
-    gap_tol_verify_lo: float = 0.04  # grasp verification: the contact gap may be this much narrower than perception's width
+    width_slack: float = 0.03        # perception over-estimates a small object's width by 2-4 cm (rotated box, depth smear):
+                                     # plan the grasp when the estimate is at most this much over the opening; the fingers
+                                     # close until they touch and the real gap is verified
+    gap_tol_verify_lo: float = 0.06 # grasp verification: the gap may be this much narrower than perception's width (the
+                                     # squeeze after contact takes 2 x 0.012 m, and the fingers sink in a little)
     gap_tol_hi: float = 0.03
     close_timeout: float = 6.0       # the fingers are ramped shut until contact; give up after this long [s]
-    close_speed: float = 0.03        # each finger closes at this speed [m/s] (a hard slam pushes light objects away)
+    close_speed: float = 0.05        # each finger closes at this speed [m/s] (a hard slam pushes light objects away)
     squeeze_contact: float = 0.012   # once both fingers touch the object, command this far inside where they stopped
     contact_settle: float = 0.3      # ... and wait this long for the contacts to settle before verifying [s]
     stall_vel: float = 0.003         # finger speed below this [m/s] counts as stalled
@@ -74,6 +78,7 @@ class ManipulationController:
         self.obj = None
         self.t = 0.0
         self._in_retreat = False          # the steps currently queued are a fold-up after a failure
+        self._q = {}                      # the latest joint positions (for a STOP that freezes at the real pose)
 
     # ------------------------------------------------------------------ requests
     def request(self, task, t, obj=None, station_reached=False, drop=None):
@@ -83,8 +88,14 @@ class ManipulationController:
         typ = task['type']
         self.task_id = task.get('task_id')
         if typ in ('stop', 'abort'):
-            # freeze the arm where it is and keep holding whatever is held (Mission Manager SAFE_STOP)
+            # freeze the arm where it is and keep holding whatever is held (Mission Manager SAFE_STOP). The command is
+            # pulled back to the joints' ACTUAL positions: at the faster arm speed the command runs ahead of the joints,
+            # and the arm would otherwise keep moving to it after the stop.
             self.steps, self.step_data = [], {}
+            for j in JOINTS:
+                if j in self._q:
+                    self.cmd[j] = self._q[j]
+            self._in_retreat = False
             if self.state not in ('lifting', 'holding', 'releasing'):
                 self.state = 'idle' if self.state != 'failed' else 'failed'
             elif self.state in ('lifting', 'releasing'):
@@ -169,7 +180,7 @@ class ManipulationController:
         zg = grasp_height(g, obj['height']) - g.base_z
         best = None
         for h, w in options:
-            if w > p.max_width:
+            if w > p.max_width + p.width_slack:
                 continue
             h = math.atan2(math.sin(h), math.cos(h))
             twist = abs(math.atan2(math.sin(h - radial), math.cos(h - radial)))
@@ -177,9 +188,10 @@ class ManipulationController:
                 if best is None or twist < best[0]:
                     best = (twist, h, w)
         if best is None:
-            if min(obj['length'], obj['width']) > p.max_width:
+            if min(obj['length'], obj['width']) > p.max_width + p.width_slack:
                 return self._fail(f'too_wide_for_gripper ({min(obj["length"], obj["width"]):.3f} m)', retreat=False)
-            return self._fail('unreachable (no gripper heading reaches the object)', retreat=False)
+            return self._fail(f'unreachable (no gripper heading reaches the object at x={x:.2f} y={y:.2f} m in base_link; '
+                              'the arm reaches x 0.25-0.60 ahead, |y| <= 0.35)', retreat=False)
         _, heading, w = best
         self.obj['grasp_width'] = w
         # squeezing a slightly rotated object usually turns it flat between the fingers, so the gap may end anywhere
@@ -281,6 +293,7 @@ class ManipulationController:
         Returns the joint command dict.
         """
         self.t = t
+        self._q = dict(q)
         if self.tip is None:
             p0 = fk(self.geo, [q.get(j, 0.0) for j in JOINTS])
             self.tip, self.heading = np.array(p0['tip']), p0['heading']
