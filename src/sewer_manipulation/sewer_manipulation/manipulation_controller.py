@@ -31,7 +31,7 @@ IGNORE_CONTACT = ('sewer_robot', 'walls', 'floor', 'ground', 'decor')
 class CtlParams:
     speed: float = 0.10              # finger-centre speed [m/s] (0.25 made the real arm time out: its joint controllers lag)
     joint_tol: float = 0.05          # arm joints converged when |q - cmd| < tol [rad]
-    move_margin: float = 4.0         # timeout = path time + margin [s]
+    move_margin: float = 10.0        # timeout = path time + margin [s] (a loaded simulator moves the arm slowly)
     above: float = 0.12              # the open gripper is lowered onto the object from this far above it
     lift: float = 0.12
     squeeze: float = 0.02            # close each finger this far past the expected surface (grip force)
