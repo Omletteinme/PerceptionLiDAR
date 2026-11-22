@@ -44,6 +44,10 @@ class RouteFollowerNode(Node):
         # the arm reaches only ahead of the robot). NaN / never published = any heading, the original behaviour.
         self.final_yaw, self.yaw_tol = None, float(d('yaw_tol', 0.05).value)
         self.create_subscription(Float64, 'route_yaw', self.on_route_yaw, 10)
+        # Optional speed limit (the mission manager publishes it while an object is in the gripper). With a limit set
+        # the speed also eases in at `carry_accel` [m/s^2]: a cube slipped out of the fingers on a 0.7 m/s start.
+        self.cap, self.accel, self.v_prev = None, float(d('carry_accel', 0.4).value), 0.0
+        self.create_subscription(Float64, 'route_vmax', self.on_route_vmax, 10)
         if health_topic:
             self.create_subscription(String, health_topic, self.on_health, 10)
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -62,6 +66,9 @@ class RouteFollowerNode(Node):
             self.critical_since = self.get_clock().now()
         self.health = state
 
+    def on_route_vmax(self, m):
+        self.cap = None if math.isnan(m.data) else float(m.data)
+
     def on_route_yaw(self, m):
         self.final_yaw = None if math.isnan(m.data) else float(m.data)
 
@@ -79,6 +86,7 @@ class RouteFollowerNode(Node):
         return 'RUNNING'
 
     def stop(self):
+        self.v_prev = 0.0
         self.cmd_pub.publish(Twist())
 
     def control(self):
@@ -110,6 +118,10 @@ class RouteFollowerNode(Node):
             cmd.linear.x = min(self.vmax * max(0.3, 1.0 - abs(alpha)), 0.5 * dist_goal + 0.1)
             cmd.angular.z = max(-1.0, min(1.0, 2.0 * alpha))
         cmd.linear.x, cmd.angular.z = k * cmd.linear.x, k * cmd.angular.z
+        if self.cap is not None:
+            cmd.linear.x = min(cmd.linear.x, self.cap)
+            cmd.linear.x = min(cmd.linear.x, self.v_prev + self.accel * 0.05)       # ease in (the timer runs at 20 Hz)
+        self.v_prev = cmd.linear.x
         self.cmd_pub.publish(cmd)
 
 

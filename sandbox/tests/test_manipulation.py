@@ -358,11 +358,40 @@ def test_bridge_waits_for_the_base_to_stop_before_grasping():
         b.on_pose((x, 0.0, 0.0))
         b.tick(t)
         assert b.pending is not None and b.ctl.reason == 'waiting for the robot to stop'
-    for _ in range(20):
+    for _ in range(20):                                                # stopped, but only the map place is known:
+        t += 0.05                                                      # give the camera a moment for a view at rest
+        b.tick(t)
+        assert b.pending is not None
+    assert b.ctl.reason == 'waiting for a close view of the object'
+    for _ in range(100):                                              # no close view arrives: plan from the map place
         t += 0.05
         b.tick(t)
     assert b.pending is None and b.ctl.state == 'approaching', b.ctl.reason
     assert abs(b.ctl.obj['x'] - (2.5 - x)) < 0.01                       # planned from where the robot stopped
+
+
+def test_bridge_aims_at_once_from_a_fresh_camera_view():
+    """A view taken at rest is accurate to 1-2 cm (tests/grasp_probe.py): no waiting for it."""
+    import json as _json
+    from sewer_manipulation.manipulation_bridge import ManipulationBridge
+    b = ManipulationBridge(None, log=lambda s: None)
+    b.q.update({n: 0.0 for n in FINGERS})
+    b.q.update(dict(zip(JOINTS, ik(GEO, GEO.stow))))
+    b.on_debris(_json.dumps(dict(frame_id='map', stamp=0.0, objects=[
+        dict(id='D1', x=2.5, y=0.28, yaw=0.0, size=[0.06, 0.06, 0.06], stamp=0.0,
+             last_seen_base=dict(x=0.45, y=0.28, stamp=1000.0))])))     # always "just seen"
+    t = 0.0
+    b.on_pose((2.05, 0.0, 0.0))
+    for _ in range(40):                                                # stow, then the base has been still for 0.6 s
+        b.tick(t)
+        t += 0.05
+    b.on_task(_json.dumps(dict(task_id='T1', type='PICKUP', stamp=t, object_id='D1',
+                               target=dict(x=2.5, y=0.28, frame_id='map'))), t)
+    for _ in range(20):
+        t += 0.05
+        b.tick(t)
+    assert b.pending is None and b.ctl.state == 'approaching', b.ctl.reason
+    assert abs(b.ctl.obj['x'] - 0.45) < 1e-6 and b.target_source == 'camera'
 
 
 def test_urdf_joint_limits_match_the_kinematics_model():

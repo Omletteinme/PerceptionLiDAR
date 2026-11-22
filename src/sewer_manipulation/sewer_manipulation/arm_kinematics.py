@@ -36,7 +36,7 @@ class ArmGeometry:
     l2: float = 0.30
     g: float = 0.06                            # wrist axis -> finger centre
     finger_max: float = 0.075                  # each finger's travel; inner opening = 2 q (URDF finger_max)
-    finger_len: float = 0.07
+    finger_len: float = 0.07                   # (URDF finger_len) 0.10 was tried: no better, the cylinder grasp got worse
     finger_h: float = 0.04
     finger_t: float = 0.012
     base_z: float = 0.06                       # base_link above the floor

@@ -46,7 +46,8 @@ class MissionParams:
     require_manipulator: bool = True    # wait for manipulation IDLE in INITIALIZE (else inspection only)
     init_timeout: float = 20.0          # [s] then continue without the manipulator (reported), or SAFE_STOP without pose
     arrive_tol: float = 0.25            # [m]
-    align_tol: float = 0.08             # heading error allowed at a debris stand-off point [rad] (the arm aborts if the
+    carry_speed: float = 0.3            # the follower's top speed while carrying an object [m/s]
+    align_tol: float = 0.08            # heading error allowed at a debris stand-off point [rad] (the arm aborts if the
                                         # base turns more than 0.10 rad during a grasp, so start it well aligned)
     pose_timeout: float = 2.0           # estimated pose older than this -> SAFE_STOP
     manip_timeout: float = 5.0          # manipulation status older than this while carrying -> SAFE_STOP
@@ -202,6 +203,9 @@ class MissionManager:
         return route
 
     def _out(self, out):
+        # while an object is in the gripper the follower drives slowly and eases into the speed (a cube slipped out of
+        # the fingers when the robot pulled away at 0.7 m/s: found by tests/grasp_probe.py)
+        out['route_vmax'] = self.p.carry_speed if self.state in CARRYING else None
         out.update(state=self.state, reason=self.reason,
                    target=None if self.target is None else dict(id=self.target['id'], approach=self.target['approach'],
                                                                 score=round(self.target['score'], 3)))

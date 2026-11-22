@@ -80,7 +80,8 @@ class MissionManagerNode(Node):
         self.mm = MissionManager(self.graph, model, prioritizer=prio,
                                  params=MissionParams(require_manipulator=bool(d('require_manipulator', True).value),
                                                       init_timeout=float(d('init_timeout', 20.0).value),
-                                                      arrive_tol=float(d('arrive_tol', 0.25).value)),
+                                                      arrive_tol=float(d('arrive_tol', 0.25).value),
+                                                      carry_speed=float(d('carry_speed', 0.3).value)),
                                  station_xy=station)
         self.pose = self.pose_stamp = self.cov = self.yaw = None
         self.R, self.health, self.status = 0.9, 'RELIABLE', {}
@@ -97,6 +98,7 @@ class MissionManagerNode(Node):
         latched = QoSProfile(depth=10, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.path_pub = self.create_publisher(Path, 'route', 10)
         self.yaw_pub = self.create_publisher(Float64, 'route_yaw', 10)    # heading to take at the route's end (NaN = any)
+        self.cap_pub = self.create_publisher(Float64, 'route_vmax', 10)   # speed limit while carrying (NaN = none)
         self.state_pub = self.create_publisher(String, '/mission/state', 10)
         self.task_pub = self.create_publisher(String, '/mission/task', latched)
         self.report_pub = self.create_publisher(String, '/mission/report', latched)
@@ -181,6 +183,8 @@ class MissionManagerNode(Node):
                 RoutePlannerNode.fill_path(path, [np.asarray(p, float) for p in out['route']])
             yaw = out.get('route_yaw')
             self.yaw_pub.publish(Float64(data=float('nan') if yaw is None else float(yaw)))
+            cap = out.get('route_vmax')
+            self.cap_pub.publish(Float64(data=float('nan') if cap is None else float(cap)))
             self.path_pub.publish(path)
         self.state_pub.publish(String(data=json.dumps(dict(t=now, state=out['state'], reason=out['reason'],
                                                            target=out['target'], localization=self.health))))

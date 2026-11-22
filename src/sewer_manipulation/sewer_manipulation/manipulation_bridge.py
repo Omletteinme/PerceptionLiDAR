@@ -47,6 +47,7 @@ class ManipulationBridge:
         self.work_pose = None                   # base pose when the arm started an action
         self.max_odom_carry_age, self.max_odom_carry_dist = 30.0, 1.5
         self.target_source = ''
+        self.fresh_t0, self.fresh_wait = None, 4.0     # wait up to this long [s] for a camera view taken at rest
         self.still_time, self.still_tol, self.wait_max, self.move_tol = 0.6, (0.01, 0.01), 8.0, (0.08, 0.10)
 
     # ------------------------------------------------------------------ inputs
@@ -216,19 +217,33 @@ class ManipulationBridge:
                 else:
                     self.ctl.disposal['reason'] = 'failed: robot did not come to rest at the station'
             return
-        self.pending = None
-        self.work_pose = self.pose
         if task['type'] == 'pickup':
             obj = self.object_in_base(task['object_id'], now, task['target'])
             if obj is None:
+                self.pending = None
                 self.ctl._fail('object unknown to perception or no pose estimate', retreat=False)
                 return
+            # A view taken while the robot was still driving is off by 4-6 cm (the pose estimate lags a moving robot):
+            # three of four grasps from such a carried-over view missed, every grasp from a view taken at rest hit
+            # (tests/grasp_probe.py). Give the camera a moment to see the object now that the base stands still.
+            if self.target_source != 'camera':
+                self.fresh_t0 = now if self.fresh_t0 is None else self.fresh_t0
+                if now - self.fresh_t0 < self.fresh_wait:
+                    self.ctl.reason = 'waiting for a close view of the object'
+                    return
+            self.fresh_t0 = None
+        self.pending = None
+        self.work_pose = self.pose
+        if task['type'] == 'pickup':
             self.ctl.state = 'idle'
             self.ctl.request(task, now, obj)
         else:
             self.ctl.request(task, now, station_reached=self.station_reached(now), drop=self.drop_point(now))
+        dp = self.drop_point(now) if task['type'] != 'pickup' else None
+        where = (f" at base_link x={obj['x']:.3f} y={obj['y']:.3f}" if task['type'] == 'pickup'
+                 else f" drop x={dp[0]:.3f} y={dp[1]:.3f} tray_located={self.tray_seen is not None}" if dp else '')
         self.log(f"start {task['task_id']} {task['mission_type']} ({self.target_source if task['type'] == 'pickup' else 'tray'})"
-                 f" -> {self.ctl.state} "
+                 f"{where} -> {self.ctl.state} "
                  f"{self.ctl.reason or self.ctl.disposal.get('reason', '')}")
 
     def base_moved_while_working(self):
