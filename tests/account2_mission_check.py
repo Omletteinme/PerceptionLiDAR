@@ -107,6 +107,7 @@ def main():
     res = dict(final_state=n.state, wall_time_s=round(end - t0, 1), states=n.states, tasks=n.tasks,
                manipulation=n.manip, disposal=n.disposal, debris_in_tray_sim_state=in_tray,
                sim_pose_topic_seen=bool(n.sim), health_changes=n.health_log,
+               sim_final_poses={k: [round(c, 3) for c in v] for k, v in n.sim.items()},
                blocked_edges=sorted(k for k, v in n.gaps.items() if v.get('blocked')))
     with open(os.path.join(out, 'mission_check.json'), 'w') as f:
         json.dump(res, f, indent=1, default=str)

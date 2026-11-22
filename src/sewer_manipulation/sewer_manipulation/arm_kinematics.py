@@ -35,7 +35,7 @@ class ArmGeometry:
     l1: float = 0.32
     l2: float = 0.30
     g: float = 0.06                            # wrist axis -> finger centre
-    finger_max: float = 0.055                  # each finger's travel; inner opening = 2 q
+    finger_max: float = 0.075                  # each finger's travel; inner opening = 2 q (URDF finger_max)
     finger_len: float = 0.07
     finger_h: float = 0.04
     finger_t: float = 0.012

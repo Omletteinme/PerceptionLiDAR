@@ -179,14 +179,19 @@ class ManipulationController:
                    (obj['yaw'] + math.pi / 2, obj['length']), (obj['yaw'] - math.pi / 2, obj['length'])]
         zg = grasp_height(g, obj['height']) - g.base_z
         best = None
-        for h, w in options:
-            if w > p.max_width + p.width_slack:
-                continue
-            h = math.atan2(math.sin(h), math.cos(h))
-            twist = abs(math.atan2(math.sin(h - radial), math.cos(h - radial)))
-            if all(ik(g, (x, y, z), h) is not None for z in (zg, zg + p.above, zg + p.lift)):
-                if best is None or twist < best[0]:
-                    best = (twist, h, w)
+        # Perception over-estimates a small object's width by a few cm, so an estimate slightly over the limit is still
+        # tried, but only when no heading fits within the limit itself (the narrow side is always preferred).
+        for limit in (p.max_width, p.max_width + p.width_slack):
+            for h, w in options:
+                if w > limit:
+                    continue
+                h = math.atan2(math.sin(h), math.cos(h))
+                twist = abs(math.atan2(math.sin(h - radial), math.cos(h - radial)))
+                if all(ik(g, (x, y, z), h) is not None for z in (zg, zg + p.above, zg + p.lift)):
+                    if best is None or twist < best[0]:
+                        best = (twist, h, w)
+            if best is not None:
+                break
         if best is None:
             if min(obj['length'], obj['width']) > p.max_width + p.width_slack:
                 return self._fail(f'too_wide_for_gripper ({min(obj["length"], obj["width"]):.3f} m)', retreat=False)
@@ -366,7 +371,11 @@ class ManipulationController:
             if prog >= 1.0 and self._arm_converged(q):
                 return True
             if t - sd['t0'] > sd['timeout']:
-                return self._fail('controller: arm_timeout (joints did not reach the commanded pose)') and False
+                # Slow to reach a pose while working on an object (a loaded simulator, or the arm blocked by the object or the
+                # wall): a retryable pickup failure, the arm folds and the mission goes on. Slow while folding up: a real
+                # controller fault (the arm cannot be put away), which the Mission Manager answers with SAFE_STOP.
+                fault = 'controller: ' if self._in_retreat or self.state in ('stowing', 'idle') else ''
+                return self._fail(f'{fault}arm_timeout (joints did not reach the commanded pose)') and False
             return False
         if kind == 'close':
             # Ramp both fingers shut at close_speed until they BOTH touch the same object (not to a width estimated by

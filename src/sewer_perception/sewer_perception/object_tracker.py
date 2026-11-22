@@ -20,6 +20,9 @@ from .debris_detector import footprint, roundness
 VOX = 0.02
 MAX_PTS_PER_FRAME = 150
 MAX_PTS = 2000
+NEAR_RANGE = 1.0         # a view from closer than this [m] counts as a near view
+NEAR_FRAMES = 4          # how many of the latest near views refine a small object's place and size
+SMALL_OBJECT = 0.20      # [m] an object whose near-view footprint is at most this long is "small"
 
 
 @dataclass
@@ -36,6 +39,7 @@ class Track:
     min_range: float = float('inf')                  # closest the camera has been to it [m] (a near view sees its top)
     view_az: list = None                             # directions (map yaw, object -> camera) it was seen from
     points: np.ndarray = None                        # reservoir of raw map-frame points (for the dimensions)
+    recent: list = field(default_factory=list)      # map-frame points of the last few NEAR frames (see geometry)
     _cache: dict = None
 
     def add(self, cluster, stamp):
@@ -60,6 +64,8 @@ class Track:
         if depth and cluster.rel_base is not None:
             self.rel_base = (cluster.rel_base[0], cluster.rel_base[1], stamp)
             self.min_range = min(self.min_range, float(np.hypot(*cluster.rel_base)))
+            if float(np.hypot(*cluster.rel_base)) <= NEAR_RANGE:
+                self.recent = (self.recent + [sub[:, :2]])[-NEAR_FRAMES:]
         if depth and cluster.cam_xy is not None:
             az = math.atan2(cluster.cam_xy[1] - cluster.centroid[1], cluster.cam_xy[0] - cluster.centroid[0])
             self.view_az = (self.view_az or []) + [az]
@@ -98,6 +104,16 @@ class Track:
         pts = pts[np.array([tuple(k) in good for k in pk])] if len(pts) else pts
         src = pts if len(pts) >= 3 else xy
         fp = footprint(src)
+        # A small object's footprint is accumulated over the whole approach, and a moving robot's pose estimate lags by
+        # up to 0.15 m, so the early (far, moving) views smear it along the driving direction: a 6 cm cube came out
+        # 0.31 m long and 0.13 m from where it was, and the arm closed on empty floor. The last few NEAR views (taken
+        # while it stands at the stand-off point) give its true place and size. Large objects keep the full footprint:
+        # a near view may show only part of them.
+        near = np.concatenate(self.recent) if len(self.recent) >= NEAR_FRAMES - 1 else None
+        if near is not None and len(near) >= 30:
+            fp_near = footprint(near)
+            if max(fp_near[2], fp_near[3]) <= SMALL_OBJECT:
+                fp = fp_near
         cx, cy, L, W, yaw = fp
         height = float(np.percentile(ztop[keep], 95)) if has_depth else 0.13
         shape = 'round' if (abs(L - W) < 0.25 * max(L, 1e-6) and roundness(src, fp) > 0.06) else 'box'

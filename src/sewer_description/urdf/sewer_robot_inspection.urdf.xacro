@@ -18,7 +18,9 @@
   <xacro:property name="finger_len" value="0.07"/>
   <xacro:property name="finger_t" value="0.012"/>
   <xacro:property name="finger_h" value="0.04"/>
-  <xacro:property name="finger_max" value="0.055"/>
+  <!-- each finger's travel: inner opening 2 x 0.075 = 0.15 m. A 6 cm cube then still straddles the fingers when the arm
+       lands 4-5 cm to the side (estimate error + arm tracking); 0.055 (opening 0.11) missed it by 5 cm in Gazebo -->
+  <xacro:property name="finger_max" value="0.075"/>
   <xacro:property name="g_tip" value="0.06"/>
 
   <xacro:macro name="cyl_inertia" params="m r h">
