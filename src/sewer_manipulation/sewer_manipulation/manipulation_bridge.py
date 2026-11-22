@@ -47,7 +47,6 @@ class ManipulationBridge:
         self.work_pose = None                   # base pose when the arm started an action
         self.max_odom_carry_age, self.max_odom_carry_dist = 30.0, 1.5
         self.target_source = ''
-        self.fresh_t0, self.fresh_wait = None, 4.0     # wait up to this long [s] for a camera view taken at rest
         self.still_time, self.still_tol, self.wait_max, self.move_tol = 0.6, (0.01, 0.01), 8.0, (0.08, 0.10)
 
     # ------------------------------------------------------------------ inputs
@@ -223,15 +222,9 @@ class ManipulationBridge:
                 self.pending = None
                 self.ctl._fail('object unknown to perception or no pose estimate', retreat=False)
                 return
-            # A view taken while the robot was still driving is off by 4-6 cm (the pose estimate lags a moving robot):
-            # three of four grasps from such a carried-over view missed, every grasp from a view taken at rest hit
-            # (tests/grasp_probe.py). Give the camera a moment to see the object now that the base stands still.
-            if self.target_source != 'camera':
-                self.fresh_t0 = now if self.fresh_t0 is None else self.fresh_t0
-                if now - self.fresh_t0 < self.fresh_wait:
-                    self.ctl.reason = 'waiting for a close view of the object'
-                    return
-            self.fresh_t0 = None
+            # (The arm is aimed by the last camera view; it is accurate to 1-2 cm when taken at rest and 3-8 cm off when
+            # taken while the base was still moving: the Mission Manager therefore stands still for a moment before it
+            # sends the PICKUP. The camera cannot look during this wait: the arm mask covers the area. tests/grasp_probe.py)
         self.pending = None
         self.work_pose = self.pose
         if task['type'] == 'pickup':

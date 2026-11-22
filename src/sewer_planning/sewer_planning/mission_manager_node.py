@@ -81,7 +81,8 @@ class MissionManagerNode(Node):
                                  params=MissionParams(require_manipulator=bool(d('require_manipulator', True).value),
                                                       init_timeout=float(d('init_timeout', 20.0).value),
                                                       arrive_tol=float(d('arrive_tol', 0.25).value),
-                                                      carry_speed=float(d('carry_speed', 0.3).value)),
+                                                      carry_speed=float(d('carry_speed', 0.5).value),
+                                                      dwell=float(d('dwell', 1.5).value)),
                                  station_xy=station)
         self.pose = self.pose_stamp = self.cov = self.yaw = None
         self.R, self.health, self.status = 0.9, 'RELIABLE', {}

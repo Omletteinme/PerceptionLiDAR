@@ -46,7 +46,8 @@ class MissionParams:
     require_manipulator: bool = True    # wait for manipulation IDLE in INITIALIZE (else inspection only)
     init_timeout: float = 20.0          # [s] then continue without the manipulator (reported), or SAFE_STOP without pose
     arrive_tol: float = 0.25            # [m]
-    carry_speed: float = 0.3            # the follower's top speed while carrying an object [m/s]
+    dwell: float = 1.5                  # stand still this long at a debris stand-off point before the pickup starts [s]
+    carry_speed: float = 0.5          # the follower's top speed while carrying an object [m/s]
     align_tol: float = 0.08            # heading error allowed at a debris stand-off point [rad] (the arm aborts if the
                                         # base turns more than 0.10 rad during a grasp, so start it well aligned)
     pose_timeout: float = 2.0           # estimated pose older than this -> SAFE_STOP
@@ -75,7 +76,8 @@ class MissionManager:
         self.station_xy = np.asarray(station_xy if station_xy is not None else graph.nodes[self.home], float)
         self.state, self.reason, self.t_state, self.t0 = INITIALIZE, 'starting', None, None
         self.resume_state, self.critical_since = None, None
-        self.debris, self.defects = {}, {}              # id -> latest record
+        self._dwell_t0 = None                           # when the robot first stood at a debris stand-off point
+        self.debris, self.defects = {}, {}             # id -> latest record
         self.manip = self.disposal = None
         self.target = None                              # ranked item being handled
         self.task, self.task_n = None, 0
@@ -287,8 +289,17 @@ class MissionManager:
         out['route_yaw'] = want       # the follower turns to face the object at the stand-off point (the arm reaches ahead only)
         facing = self.yaw is None or abs(math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))) < self.p.align_tol
         if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol and facing:
+            # Stand still for a moment first: the arm is aimed by the camera's LAST view of the object, and a view taken
+            # at rest is accurate to 1-2 cm while one taken while still rolling is 3-8 cm off (grasp probe, Gazebo).
+            if self._dwell_t0 is None:
+                self._dwell_t0 = now
+            if now - self._dwell_t0 < self.p.dwell:
+                out['route'] = []
+                return
+            self._dwell_t0 = None
             self._go(now, PICKUP, f"at stand-off point of {t['id']}")
             return self._s_pickup(now, xy, cov, R, health, status, out, first=True)
+        self._dwell_t0 = None
         r = plan_to_point(self.model, self.g.locate(*xy), status, R, self.model.initial_covariance(cov),
                           t['edge'], t['s'])
         if r is None:

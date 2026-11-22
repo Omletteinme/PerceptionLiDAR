@@ -358,12 +358,7 @@ def test_bridge_waits_for_the_base_to_stop_before_grasping():
         b.on_pose((x, 0.0, 0.0))
         b.tick(t)
         assert b.pending is not None and b.ctl.reason == 'waiting for the robot to stop'
-    for _ in range(20):                                                # stopped, but only the map place is known:
-        t += 0.05                                                      # give the camera a moment for a view at rest
-        b.tick(t)
-        assert b.pending is not None
-    assert b.ctl.reason == 'waiting for a close view of the object'
-    for _ in range(100):                                              # no close view arrives: plan from the map place
+    for _ in range(20):
         t += 0.05
         b.tick(t)
     assert b.pending is None and b.ctl.state == 'approaching', b.ctl.reason

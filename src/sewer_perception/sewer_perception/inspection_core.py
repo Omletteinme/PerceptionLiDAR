@@ -62,6 +62,8 @@ class InspectionCore:
         there after a failed grasp was tracked as a debris object in the first Gazebo mission). arm_folded is absent
         in messages from older senders: then only the busy states count."""
         unfolded = self.manip.get('arm_folded', True) is False or bool(self.manip.get('arm_in_scan_plane'))
+        # (Tried: letting the camera look during the wait with the arm still folded. The folded arm then joined the
+        # object's cluster, the widths came out 0.10-0.12 m and no grasp succeeded: keep the mask.)
         return ARM_EXCLUSION if (self.arm_state() in ARM_BUSY or unfolded) else None
 
     def on_manipulation(self, s):

@@ -45,8 +45,10 @@ class CtlParams:
     gap_tol_hi: float = 0.03
     close_timeout: float = 6.0       # the fingers are ramped shut until contact; give up after this long [s]
     close_speed: float = 0.05        # each finger closes at this speed [m/s] (a hard slam pushes light objects away)
-    squeeze_contact: float = 0.012   # once both fingers touch the object, command this far inside where they stopped
-    contact_settle: float = 0.3      # ... and wait this long for the contacts to settle before verifying [s]
+    squeeze_contact: float = 0.02  # once both fingers touch the object, command this far inside where they stopped
+    contact_settle: float = 1.2      # ... and wait this long for the contacts to settle before verifying [s]; a cube
+                                     # pinched at its corners (the gripper is a few degrees off its yaw) turns flat between
+                                     # the pads first: lifting at once tipped it out of the fingers (grasp probe)
     stall_vel: float = 0.003         # finger speed below this [m/s] counts as stalled
     stall_time: float = 0.4
     contact_hold: float = 0.5        # a contact counts as present if seen within this time [s]

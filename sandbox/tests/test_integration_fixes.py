@@ -85,6 +85,8 @@ def test_arm_status_message_carries_arm_folded_and_unfolded_arm_is_masked():
     assert core.exclusion() is None
     core.on_manipulation(itf.manipulation_msg('idle', 3.0, arm_in_scan_plane=True, arm_folded=True))
     assert core.exclusion() is not None
+    core.on_manipulation(itf.manipulation_msg('approaching', 4.0, arm_in_scan_plane=False, arm_folded=True))
+    assert core.exclusion() is not None                    # every busy state is masked, also while the arm only waits
 
 
 # ------------------------------------------------------------------ simulated poses
