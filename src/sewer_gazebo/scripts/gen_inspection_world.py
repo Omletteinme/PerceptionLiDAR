@@ -22,7 +22,8 @@ import gen_network as gn  # noqa: E402
 import inspection_scene as sc  # noqa: E402
 
 
-PHYSICS_STEP = 0.004          # [s] physics step of the inspection world (the classic worlds use 1 ms)
+PHYSICS_STEP = 0.002        # [s] 0.004 was tried for speed: grasped objects slipped out of the fingers (grasp bench:
+#                              cube 0/4 at 4 ms, 2/2 at 2 ms with a perfect aim); 0.001 is right but runs at half speed
 
 
 def inertia_xml(kind, mass, size):

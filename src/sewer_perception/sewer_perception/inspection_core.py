@@ -200,6 +200,7 @@ class InspectionCore:
             g = tr.geometry()
             obj = dict(g, confidence=tr.confidence(), n_frames=tr.hits, min_range=tr.min_range,
                        view_spread=tr.view_spread() if tr.view_az else math.pi)
+            views = tr.view_debug()
             feas = assess(obj, self.prior, self.limits)
             if g['height_is_lower_bound'] and feas['graspable']:
                 feas = dict(feas, graspable=False, reasons=['height_unknown_lidar_only'])
@@ -207,5 +208,6 @@ class InspectionCore:
                 feas = dict(feas, graspable=False, reasons=[f'state_{tr.state}'])
             objs.append(itf.debris_object(tr, feas, obstruction(obj, self.nodes, self.edges), self.limits.max_width,
                                           aliases=self.tracker.aliases_of(tr.id)))
+            objs[-1]['views'] = views
         return (itf.debris_msg(objs, stamp),
                 itf.defects_msg([itf.defect_item(x) for x in self.defects.items], stamp))

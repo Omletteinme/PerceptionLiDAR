@@ -112,21 +112,35 @@
   </joint>
 
   <!-- fingers: inner face at y = +q (left) / -q (right); opening = q_left + q_right -->
+  <xacro:macro name="pad_ball" params="sign x z">
+    <collision><origin xyz="${x} ${sign*0.006} ${z}"/><geometry><sphere radius="0.006"/></geometry></collision>
+  </xacro:macro>
   <xacro:macro name="finger" params="side sign">
     <link name="${side}_finger_link">
       <visual><origin xyz="0 ${sign*finger_t/2} 0"/><geometry><box size="${finger_len} ${finger_t} ${finger_h}"/></geometry>
         <material name="finger_mat"><color rgba="0.1 0.1 0.1 1"/></material></visual>
-      <collision><origin xyz="0 ${sign*finger_t/2} 0"/><geometry><box size="${finger_len} ${finger_t} ${finger_h}"/></geometry></collision>
+      <!-- contact geometry: four small spheres in the pad's corners, touching its inner face. A box pad gave contact
+           points that changed from step to step and held objects crept out of the fingers (grasp bench) -->
+      <xacro:pad_ball sign="${sign}" x="-0.025" z="-0.014"/>
+      <xacro:pad_ball sign="${sign}" x="0.025"  z="-0.014"/>
+      <xacro:pad_ball sign="${sign}" x="-0.025" z="0.014"/>
+      <xacro:pad_ball sign="${sign}" x="0.025"  z="0.014"/>
       <inertial><origin xyz="0 ${sign*finger_t/2} 0"/><mass value="0.03"/>
         <inertia ixx="4.4e-6" ixy="0" ixz="0" iyy="1.6e-5" iyz="0" izz="1.3e-5"/></inertial>
     </link>
     <joint name="${side}_finger_joint" type="prismatic">
       <parent link="gripper_link"/><child link="${side}_finger_link"/><origin xyz="${g_tip} 0 0"/>
-      <axis xyz="0 ${sign} 0"/><limit lower="0" upper="${finger_max}" effort="20" velocity="0.2"/>
+      <axis xyz="0 ${sign} 0"/><limit lower="0" upper="${finger_max}" effort="50" velocity="0.2"/>
       <dynamics damping="1.0"/>
     </joint>
     <gazebo reference="${side}_finger_link"><mu1>1.5</mu1><mu2>1.5</mu2><kp>100000</kp><kd>10</kd></gazebo>
-    <xacro:contact_sensor link="${side}_finger_link" collision="${side}_finger_link_collision"/>
+    <gazebo reference="${side}_finger_link">
+      <sensor name="${side}_finger_link_contact" type="contact">
+        <always_on>true</always_on><update_rate>20</update_rate>
+        <contact><collision>${side}_finger_link_collision</collision><collision>${side}_finger_link_collision_1</collision>
+          <collision>${side}_finger_link_collision_2</collision><collision>${side}_finger_link_collision_3</collision></contact>
+      </sensor>
+    </gazebo>
   </xacro:macro>
   <xacro:finger side="left" sign="1"/>
   <xacro:finger side="right" sign="-1"/>
@@ -150,8 +164,8 @@
   <xacro:pos_ctl joint="arm_elbow_joint"    topic="arm/elbow/cmd"    p="35"  i="8"  d="1.5" cmd_max="12" init="2.745"/>
   <xacro:pos_ctl joint="arm_wrist_joint"    topic="arm/wrist/cmd"    p="10"  i="2"  d="0.5" cmd_max="5"  init="-0.206"/>
   <xacro:pos_ctl joint="arm_wrist_yaw_joint" topic="arm/wrist_yaw/cmd" p="6"   i="1"  d="0.3" cmd_max="3"  init="0.0"/>
-  <xacro:pos_ctl joint="left_finger_joint"  topic="arm/left_finger/cmd"  p="600" i="0" d="10" cmd_max="15" init="0.04"/>
-  <xacro:pos_ctl joint="right_finger_joint" topic="arm/right_finger/cmd" p="600" i="0" d="10" cmd_max="15" init="0.04"/>
+  <xacro:pos_ctl joint="left_finger_joint"  topic="arm/left_finger/cmd"  p="300" i="0" d="8"  cmd_max="15" init="0.04"/>
+  <xacro:pos_ctl joint="right_finger_joint" topic="arm/right_finger/cmd" p="300" i="0" d="8"  cmd_max="15" init="0.04"/>
 
   <gazebo>
     <plugin filename="gz-sim-joint-state-publisher-system" name="gz::sim::systems::JointStatePublisher">

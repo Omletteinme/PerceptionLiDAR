@@ -23,6 +23,8 @@ MAX_PTS = 2000
 NEAR_RANGE = 1.0         # a view from closer than this [m] counts as a near view
 NEAR_FRAMES = 4          # how many of the latest near views refine a small object's place and size
 SMALL_OBJECT = 0.20      # [m] an object whose near-view footprint is at most this long is "small"
+MIN_SEEN = 0.03          # [m] a near view shorter than this is a sliver at the image edge: not used
+THIN = 0.025             # [m] a near view thinner than this saw only one side of the object
 
 
 @dataclass
@@ -111,15 +113,26 @@ class Track:
         # a near view may show only part of them.
         near = np.concatenate(self.recent) if len(self.recent) >= NEAR_FRAMES - 1 else None
         if near is not None and len(near) >= 30:
-            fp_near = footprint(near)
-            if max(fp_near[2], fp_near[3]) <= SMALL_OBJECT:
-                fp = fp_near
+            nx, ny, nl, nw, nyaw = footprint(near)
+            if MIN_SEEN <= nl <= SMALL_OBJECT:
+                if nw < THIN and self.view_az:
+                    # only the side facing the camera was seen (an object as tall as the camera): take it as deep as it
+                    # is wide, centred that much behind the seen face
+                    az, back = self.view_az[-1], (nl - nw) / 2
+                    nx, ny, nw = nx - back * math.cos(az), ny - back * math.sin(az), nl
+                fp = (nx, ny, nl, nw, nyaw)
         cx, cy, L, W, yaw = fp
         height = float(np.percentile(ztop[keep], 95)) if has_depth else 0.13
         shape = 'round' if (abs(L - W) < 0.25 * max(L, 1e-6) and roundness(src, fp) > 0.06) else 'box'
         self._cache = dict(x=cx, y=cy, yaw=yaw, length=L, width=W, height=height, shape=shape,
                            height_is_lower_bound=not has_depth)
         return self._cache
+
+    def view_debug(self):
+        """[n points, length, width] of each recent near view, then of all cells: what the published size came from."""
+        out = [[len(f), *(round(v, 3) for v in footprint(f)[2:4])] for f in self.recent if len(f) >= 3]
+        keys = (np.array(list(self.cells)) + 0.5) * VOX
+        return out + [[len(keys), *(round(v, 3) for v in footprint(keys)[2:4])]]
 
     def confidence(self):
         n_cells = len(self.cells)

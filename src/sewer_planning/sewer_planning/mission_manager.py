@@ -285,8 +285,11 @@ class MissionManager:
             self._go(now, PRIORITIZE_TASKS, f"target {t['id']} lost (stale detection)")
             return self._s_prioritize_tasks(now, xy, cov, R, health, status, out)
         goal = self.g.point(t['edge'], t['s'])
-        want = t['approach']['yaw']
-        out['route_yaw'] = want       # the follower turns to face the object at the stand-off point (the arm reaches ahead only)
+        # At the stand-off point the follower turns to face the OBJECT, not just along the corridor: an object 0.28 m to
+        # the side of a robot facing down the corridor sits at the edge of the camera's view (a sliver, 5-8 cm of error
+        # in Gazebo); straight ahead it is seen whole and the arm reaches it without twisting.
+        want = math.atan2(d.y - goal[1], d.x - goal[0])
+        out['route_yaw'] = want
         facing = self.yaw is None or abs(math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))) < self.p.align_tol
         if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol and facing:
             # Stand still for a moment first: the arm is aimed by the camera's LAST view of the object, and a view taken
@@ -377,13 +380,25 @@ class MissionManager:
         self.explorer.tracker.update_pose(xy[0], xy[1], 0.0, health != 'CRITICAL')
         m, oid = self.manip, self.target['id']
         if not (m.state == 'HOLDING' and m.object_id == oid):
-            self.failed[oid] = f'dropped while carrying ({m.state}: {m.reason})'
+            # it lies on the floor again (perception looks for it anew): a failed attempt, not yet a lost object
+            why = f'dropped while carrying ({m.state}: {m.reason})'
+            self.attempts[oid] = self.attempts.get(oid, 0) + 1
+            if self.attempts[oid] >= self.p.max_pickup_attempts:
+                self.failed[oid] = why
             self.target = None
-            self._go(now, RESUME_EXPLORATION, f'{oid} no longer held')
+            self._go(now, RESUME_EXPLORATION, f'{oid} {why}')
             return self._s_resume_exploration(now, xy, cov, R, health, status, out)
         if math.hypot(self.station_xy[0] - xy[0], self.station_xy[1] - xy[1]) < self.p.arrive_tol:
+            # stand still for a moment, as at a debris stand-off point: the camera then locates the tray from rest
+            if self._dwell_t0 is None:
+                self._dwell_t0 = now
+            if now - self._dwell_t0 < self.p.dwell:
+                out['route'] = []
+                return
+            self._dwell_t0 = None
             self._go(now, DISPOSE, 'at the disposal station')
             return self._s_dispose(now, xy, cov, R, health, status, out, first=True)
+        self._dwell_t0 = None
         # carrying: corridors narrower than robot/object + clearance count as blocked on the way back
         cstatus = carry_status(status, self.prio.carry_width(self.target['debris']))
         plans = self.model.plan(self.g.locate(*xy), cstatus, R, self.model.initial_covariance(cov), self.home)

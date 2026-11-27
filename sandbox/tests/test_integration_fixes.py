@@ -169,3 +169,83 @@ def test_demo_graph_is_the_entry_corridor_and_the_first_side_corridor():
     assert all(g.nodes[k] == full.nodes[k] for k in g.nodes)                                       # same coordinates as v2
     total = sum(g.length(e) for e in g.edges)
     assert total == pytest.approx(14.0) and total < 0.3 * sum(full.length(e) for e in full.edges)
+
+
+# ------------------------------------------------------------------ pickup reliability (grasp bench findings)
+def _near_cluster(xy, rel=(0.48, 0.0), cam=(1.0, 0.0)):
+    from sewer_perception.debris_detector import Cluster
+    pts = np.column_stack([xy, np.full(len(xy), 0.05)])
+    return Cluster(pts, tuple(pts.mean(0)), 0.0, 0.1, 'depth', rel, cam)
+
+
+def test_near_view_showing_only_one_side_is_taken_as_deep_as_it_is_wide():
+    """An object as tall as the camera shows only its facing side (0.08 x 0.00 m in Gazebo): published square, centred
+    behind that side as seen from the camera."""
+    face = np.column_stack([np.full(60, 0.30), np.linspace(-0.04, 0.04, 60)])        # a side at x = 0.30, camera at +x
+    t = Track(id='D1', first_seen=0.0, last_seen=0.0)
+    for k in range(4):
+        t.add(_near_cluster(face, cam=(1.0, 0.0)), k * 0.2)
+    g = t.geometry()
+    assert abs(g['width'] - g['length']) < 1e-6 and 0.07 < g['length'] < 0.09
+    assert abs(g['x'] - 0.26) < 0.01 and abs(g['y']) < 0.01
+
+
+def test_grasp_point_moves_towards_the_end_of_a_long_object_to_clear_the_palm():
+    from sewer_manipulation.manipulation_controller import ManipulationController
+    c = ManipulationController()
+    c.tip, c.heading = np.array(c.geo.stow, float), 0.0
+    assert c.request(dict(type='pickup', task_id='T', object_id='D'), 0.0,
+                     dict(x=0.45, y=0.0, yaw=0.0, width=0.05, length=0.10, height=0.05))
+    grasp = [arg for kind, arg in c.steps if kind == 'move'][1]
+    assert abs(grasp[0] - (0.45 - (0.05 - c.p.palm_reach))) < 1e-9 and abs(grasp[1]) < 1e-9      # 1.4 cm back
+    c = ManipulationController()
+    c.tip, c.heading = np.array(c.geo.stow, float), 0.0
+    c.request(dict(type='pickup', task_id='T', object_id='D'), 0.0,
+              dict(x=0.45, y=0.0, yaw=0.0, width=0.05, length=0.05, height=0.05))
+    assert abs([arg for kind, arg in c.steps if kind == 'move'][1][0] - 0.45) < 1e-9               # short: at its centre
+
+
+def test_robot_moved_is_judged_by_wheel_odometry_not_by_the_jittering_estimate():
+    b = ManipulationBridge(None, log=lambda s: None)
+    t = 0.0
+    for k in range(30):                                     # the base stands still; the estimate jitters 0.15 rad
+        t = k * 0.05
+        b.on_odom(t, (1.0, 0.0, 0.0))
+        b.on_pose((1.0, 0.0, 0.15 * (k % 2)))
+        b._record_pose(t)
+    assert b.base_at_rest(t)
+    b.work_pose = b._motion_pose(t)
+    assert not b.base_moved_while_working(t)
+    for k in range(30, 50):                                 # now it really drives
+        t = k * 0.05
+        b.on_odom(t, (1.0 + 0.01 * (k - 29), 0.0, 0.0))
+    assert b.base_moved_while_working(t) and not b.base_at_rest(t)
+
+
+def test_objects_off_the_loaded_graph_have_no_approach_point():
+    from sewer_planning.point_route import approach_points
+    g = Graph.load(os.path.join(GZ, 'config', 'network_graph_demo.yaml'))
+    assert approach_points(g, 2.5, 0.28, 0.03, 0.36)                   # S1, on the entry corridor
+    assert not approach_points(g, 10.0, 6.27, 0.04, 0.36)              # S5: beyond J2, outside the demo graph
+    assert not approach_points(g, 8.0, 8.5, 0.04, 0.36)                # far past a corridor's end
+
+
+def test_release_waits_for_the_camera_to_locate_the_tray():
+    """Dropping on the estimated pose alone misses the tray: the release waits for a fresh view, then falls back."""
+    b = ManipulationBridge({'tray': dict(x_min=-0.44, x_max=-0.24, y_min=-0.15, y_max=0.15)}, log=lambda s: None)
+    b.on_pose((0.05, 0.0, math.pi))
+    b.base_at_rest = lambda now: True
+    sent = []
+    b.ctl.request = lambda task, now, *a, **k: sent.append(now)
+    task = dict(task_id='T5', type='release', mission_type='DISPOSE', object_id='D1', target={})
+    b.pending = (task, 10.0)
+    b.start_pending(10.0)
+    b.start_pending(10.0 + b.tray_wait - 0.1)
+    assert not sent and b.pending is not None
+    b.start_pending(10.0 + b.tray_wait + 0.1)                       # never seen: station configuration
+    assert sent and b.pending is None
+    sent.clear()
+    b.pending, b.tray_seen = (task, 20.0), (20.0, 0.34, 0.0)        # seen just now: no waiting
+    b.start_pending(20.0)
+    assert sent == [20.0]
+

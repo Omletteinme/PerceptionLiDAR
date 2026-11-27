@@ -46,7 +46,7 @@ class RouteFollowerNode(Node):
         self.create_subscription(Float64, 'route_yaw', self.on_route_yaw, 10)
         # Optional speed limit (the mission manager publishes it while an object is in the gripper). With a limit set
         # the speed also eases in at `carry_accel` [m/s^2]: a cube slipped out of the fingers on a 0.7 m/s start.
-        self.cap, self.accel, self.v_prev = None, float(d('carry_accel', 0.6).value), 0.0
+        self.cap, self.accel, self.v_prev = None, float(d('carry_accel', 0.3).value), 0.0
         self.create_subscription(Float64, 'route_vmax', self.on_route_vmax, 10)
         if health_topic:
             self.create_subscription(String, health_topic, self.on_health, 10)

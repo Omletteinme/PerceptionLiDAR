@@ -47,6 +47,7 @@ class ManipulationBridge:
         self.work_pose = None                   # base pose when the arm started an action
         self.max_odom_carry_age, self.max_odom_carry_dist = 30.0, 1.5
         self.target_source = ''
+        self.tray_t0, self.tray_wait = None, 3.0       # wait up to this long [s] for the camera to locate the tray
         self.still_time, self.still_tol, self.wait_max, self.move_tol = 0.6, (0.01, 0.01), 8.0, (0.08, 0.10)
 
     # ------------------------------------------------------------------ inputs
@@ -71,9 +72,16 @@ class ManipulationBridge:
             self.poses = [p for p in self.poses if now - p[0] <= 2.0]
 
 
+    def _motion_track(self, now, span):
+        """(t, (x, y, yaw)) of the base over the last `span` seconds: wheel odometry when it is there, else the
+        estimated pose. Odometry says whether the base MOVED; the estimate also jitters by centimetres while it stands
+        still, which aborted grasps with "robot moved during the grasp" in Gazebo."""
+        odom = [(o[0], o[1:]) for o in self.odom if now - o[0] <= span]
+        return odom if len(odom) >= 2 else [(t, p) for t, p in self.poses if now - t <= span]
+
     def base_at_rest(self, now):
-        """The estimated pose has not moved (1 cm, 0.01 rad) during the last still_time seconds."""
-        recent = [p for t, p in self.poses if now - t <= self.still_time]
+        """The base has not moved (1 cm, 0.01 rad) during the last still_time seconds."""
+        recent = [p for _, p in self._motion_track(now, self.still_time)]
         if not self.poses or now - self.poses[0][0] < self.still_time or len(recent) < 2:
             return False
         xs, ys, ths = zip(*recent)
@@ -225,8 +233,15 @@ class ManipulationBridge:
             # (The arm is aimed by the last camera view; it is accurate to 1-2 cm when taken at rest and 3-8 cm off when
             # taken while the base was still moving: the Mission Manager therefore stands still for a moment before it
             # sends the PICKUP. The camera cannot look during this wait: the arm mask covers the area. tests/grasp_probe.py)
+        elif self.station and (self.tray_seen is None or now - self.tray_seen[0] > self.max_obs_age):
+            # dropping: give the depth camera a moment to locate the tray (the estimated pose alone misses it by the
+            # 0.1 m it is off), then fall back to the station configuration
+            self.tray_t0 = now if self.tray_t0 is None else self.tray_t0
+            if now - self.tray_t0 < self.tray_wait:
+                return
+        self.tray_t0 = None
         self.pending = None
-        self.work_pose = self.pose
+        self.work_pose = self._motion_pose(now)
         if task['type'] == 'pickup':
             self.ctl.state = 'idle'
             self.ctl.request(task, now, obj)
@@ -239,11 +254,16 @@ class ManipulationBridge:
                  f"{where} -> {self.ctl.state} "
                  f"{self.ctl.reason or self.ctl.disposal.get('reason', '')}")
 
-    def base_moved_while_working(self):
-        if self.work_pose is None or self.pose is None:
+    def _motion_pose(self, now):
+        track = self._motion_track(now, 0.5)
+        return track[-1][1] if track else self.pose
+
+    def base_moved_while_working(self, now):
+        if self.work_pose is None:
             return False
-        dx = math.hypot(self.pose[0] - self.work_pose[0], self.pose[1] - self.work_pose[1])
-        dth = abs(math.atan2(math.sin(self.pose[2] - self.work_pose[2]), math.cos(self.pose[2] - self.work_pose[2])))
+        p = self._motion_pose(now)
+        dx = math.hypot(p[0] - self.work_pose[0], p[1] - self.work_pose[1])
+        dth = abs(math.atan2(math.sin(p[2] - self.work_pose[2]), math.cos(p[2] - self.work_pose[2])))
         return dx > self.move_tol[0] or dth > self.move_tol[1]
 
     def tick(self, now, use_sim_pose=True):
@@ -256,7 +276,7 @@ class ManipulationBridge:
             self.started = True
         if self.pending is not None:
             self.start_pending(now)
-        if self.ctl.state in ('approaching', 'grasping') and self.pending is None and self.base_moved_while_working():
+        if self.ctl.state in ('approaching', 'grasping') and self.pending is None and self.base_moved_while_working(now):
             self.ctl._fail('robot moved during the grasp')
             self.work_pose = None
         if self.ctl.state in ('holding', 'idle', 'failed', 'released'):
