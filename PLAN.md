@@ -435,3 +435,30 @@ Build plan: two-account extension (Account 1 = mapping, navigation, mission cont
 - Carrying: 0.5 m/s with a 0.6 m/s^2 ease-in (route_vmax / carry_accel).
 - Results, headless demo runs (demo26-37): the aim is now good (0-2 cm) in most runs; the cylinder S2 is picked up and verified in the tray in most runs; the cube S1 was picked, carried and released once (demo34, but stuck to the pad with friction 3.0) and otherwise still fails: slips out at the lift or while carried (~3 s), or perception over-estimates its width (0.10-0.12 m instead of 0.06 m) in some runs so no grasp is attempted, or 'robot moved during the grasp'. One run ended in SAFE_STOP (fold-up arm_timeout, a genuine controller fault).
 - Open: a reliable cube grasp (probably needs the grasp heading aligned with the cube's yaw, whose estimate is ~8 degrees off, and pad geometry that holds a flat face), and the intermittent width over-estimate at the stand-off.
+
+### Reliable pick-and-place, acceptance runs (feature/integration-fixes, 2026-11-27/28) - NOT pushed
+Headless Gazebo, clean sensors, 4 ms physics, code of commit 6a59e9c, five runs in a row each (`tests/demo_batch.sh`,
+outcome judged from the simulator's object poses).
+
+| run | demo: S1 S2 S4 in tray | demo wall time | full network: S1 S2 S4 S5 in tray | full wall time |
+|-----|------------------------|----------------|-----------------------------------|----------------|
+| 1 | yes | 305 s | yes | 552 s |
+| 2 | yes | 252 s | yes | 568 s |
+| 3 | yes | 250 s | yes | 554 s |
+| 4 | yes | 246 s | yes | 547 s |
+| 5 | yes | 251 s | yes | 588 s |
+
+- All ten runs: MISSION_COMPLETE, no SAFE_STOP, S3 (too wide) and S6 (too heavy) never attempted.
+- Demo time limit: 4 of 5 within 300 s, run 1 took 305 s (the plan says "about 5 minutes"). The batch before it: also all
+  delivered, 4 of 5 within 300 s (one 310 s: a last drive back to inspect half a metre of corridor).
+- Full run 5: all four objects lie in the tray, but the mission report lists the rock as "disposal timed out" (an arm
+  timeout during the release). Probable cause, not verified: only three drop spots, so the fourth object is lowered onto
+  the first one. One cube drop in that run was recovered by the retry.
+- Changes since the third round: four-point finger pads, equal grip force for all widths, 300 N/m finger controller,
+  gentle carrying (pursuit.ease), face the object at the stand-off, sliver views ignored, odometry-based "moved" check,
+  release waits for the tray view and is judged after lifting clear, drop spots side by side, retry after a drop,
+  graspability rechecked at the stand-off, follower takes up a shifted stand-off point, shorter start-up.
+- Tools: `tests/grasp_bench.sh` (one pick-carry-drop per case, about 80 s), `tests/demo_batch.sh N [demo:=true]`.
+- Tests: 181 pass, 1 skipped.
+- NOT verified since these changes: disturbed sensors, the windowed run. Objects still slip out of the gripper now and
+  then (several in the earlier batches); a slipped object that lands where it cannot be seen again is lost.
