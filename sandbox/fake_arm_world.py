@@ -80,7 +80,7 @@ class FakeArmWorld:
                 nq = self.q[f] + float(np.clip(cmd[f] - self.q[f], -0.1 * self.dt, 0.1 * self.dt))
                 if between and nq < min(self.obj['w'], self.obj['l']) / 2:    # squeezed on its narrow side
                     nq = min(self.obj['w'], self.obj['l']) / 2
-                self.q[f] = nq
+                self.q[f] = max(nq, 0.0)                                  # the joint's lower limit
             squeezed = between and all(self.q[f] <= min(self.obj['w'], self.obj['l']) / 2 + 1e-3 for f in FINGERS)
             if squeezed and self.held_since is None:
                 self.held_since = self.t

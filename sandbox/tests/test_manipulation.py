@@ -128,6 +128,29 @@ def test_pickup_carry_release_and_disposal_are_verified():
     assert TRAY_contains(w.obj)
 
 
+def test_successive_objects_are_dropped_side_by_side_not_on_one_spot():
+    from sewer_manipulation.manipulation_controller import DROP_SLOTS
+    spots = []
+    w = FakeArmWorld()
+    for n in range(len(DROP_SLOTS) + 1):
+        w.ctl.releases = n
+        w.ctl.state = 'holding'
+        assert w.ctl.request({'type': 'release', 'task_id': f'T{n}'}, w.t, station_reached=True, drop=(0.40, 0.0))
+        spots.append([arg for kind, arg in w.ctl.steps if kind == 'move'][1][1])
+    assert spots[:3] == list(DROP_SLOTS) and spots[3] == spots[0]
+    assert all(abs(a - b) >= 0.07 for a, b in ((spots[0], spots[1]), (spots[1], spots[2]), (spots[0], spots[2])))
+
+
+@pytest.mark.parametrize('width', [0.05, 0.09])
+def test_the_grip_squeezes_narrow_and_wide_objects_equally_hard(width):
+    w = FakeArmWorld(size=(width, width, 0.05))
+    pickup(w)
+    assert w.ctl.state == 'holding', (w.ctl.reason, w.ctl.verification)
+    for f in FINGERS:                                     # target the same distance inside where the finger touched
+        assert abs((w.q[f] - w.ctl.cmd[f]) - w.ctl.p.squeeze_contact) < 0.004
+    assert w.ctl.finger_q() >= 0.0
+
+
 def TRAY_contains(o):
     return -0.44 < o['x'] < -0.24 and -0.15 < o['y'] < 0.15
 

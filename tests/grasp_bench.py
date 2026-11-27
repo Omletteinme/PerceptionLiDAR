@@ -29,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'src', 'sewer_gazebo', 'scripts'))
 from account2_pick_place_check import STATION, Check, wrap          # noqa: E402
+from sewer_planning.pursuit import ease                              # noqa: E402
 import inspection_scene as scene                                     # noqa: E402
 
 DEBRIS = {d['id']: d for d in scene.SMALL_DEBRIS}
@@ -36,7 +37,7 @@ TRAY = scene.DISPOSAL
 # where objects that are not under test wait: their own places, except S1 whose place is in view of the bench
 PARK = {i: (d['x'], d['y']) for i, d in DEBRIS.items()}
 PARK['S1'] = (6.6, 0.25)
-CARRY_VMAX, CARRY_ACCEL = 0.5, 0.3                                   # route_follower_node while carrying
+CARRY_VMAX = 0.5                                                      # route_follower_node while carrying
 APPROACH_VMAX = 0.7                                                   # the demo's driving speed
 DWELL = 1.5                                                           # mission_manager MissionParams.dwell
 FAR = 1.7                                                             # the object is put this far down the corridor [m]
@@ -45,7 +46,7 @@ FAR = 1.7                                                             # the obje
 class Bench(Check):
     def __init__(self, out):
         super().__init__(out)
-        self.sim = {}
+        self.sim, self.drive = {}, (0.0, 0.0)
         for i in DEBRIS:
             self.create_subscription(TFMessage, f'/sim/pose/debris_{i}', lambda m, k=i: self.on_sim(k, m), 10)
 
@@ -81,29 +82,35 @@ class Bench(Check):
                 return
         raise RuntimeError(f'set_pose {key} failed: {r.stdout} {r.stderr}')
 
-    def carry_to(self, x, y, final_yaw=None, tol=0.1, timeout=60, vmax=CARRY_VMAX):
-        """Pure pursuit to a point with the follower's speed law; by default the carrying profile (ease in to CARRY_VMAX)."""
+    def carry_to(self, x, y, final_yaw=None, tol=0.1, timeout=60, vmax=CARRY_VMAX, carrying=True, until=None):
+        """Pure pursuit to a point with the follower's speed law (carrying: pursuit.ease). With until(x) the drive is
+        left as soon as it holds, still moving."""
         t0 = t_prev = self.now()
-        v, w0 = 0.0, time.time()
+        w0 = time.time()
         while self.now() - t0 < timeout and time.time() - w0 < 4 * timeout:
             rclpy.spin_once(self, timeout_sec=0.05)
             ex, ey, th = self.est
             d = math.hypot(x - ex, y - ey)
+            if until is not None and until(ex):
+                return
             if d < tol:
                 break
             err = wrap(math.atan2(y - ey, x - ex) - th)
             now = self.now()
-            tw = Twist()
+            if now - t_prev < 0.05:                                  # the follower's 20 Hz
+                continue
             if abs(err) > 0.6:
-                v = 0.0
-                tw.angular.z = max(-1.0, min(1.0, 1.5 * err))
+                v, w = 0.0, max(-1.0, min(1.0, 1.5 * err))
             else:
-                v = min(vmax * max(0.3, 1.0 - abs(err)), 0.5 * d + 0.1, v + CARRY_ACCEL * max(now - t_prev, 0.0))
-                tw.linear.x = v
-                tw.angular.z = max(-1.0, min(1.0, 2.0 * err))
-            t_prev = now
+                v, w = min(vmax * max(0.3, 1.0 - abs(err)), 0.5 * d + 0.1), max(-1.0, min(1.0, 2.0 * err))
+            if carrying:
+                v, w = ease(*self.drive, v, w, now - t_prev)
+            t_prev, self.drive = now, (v, w)
+            tw = Twist()
+            tw.linear.x, tw.angular.z = float(v), float(w)
             self.cmd.publish(tw)
         self.stop()
+        self.drive = (0.0, 0.0)
         if final_yaw is not None:
             self.turn_to(final_yaw, tol=0.05)
         self.stop()
@@ -158,7 +165,7 @@ def run_case(b, key, ahead, left, yaw, out, tag):
     probe = None
     try:
         b.stop()
-        b.carry_to(0.0, 0.0, final_yaw=0.0, tol=0.06)
+        b.carry_to(0.0, 0.0, final_yaw=0.0, tol=0.06, carrying=False)
         for other in DEBRIS:
             if other != key:
                 b.teleport(other, *PARK[other], DEBRIS[other]['yaw'])
@@ -183,7 +190,7 @@ def run_case(b, key, ahead, left, yaw, out, tag):
         b.spin_sim(2)
         # like the mission: drive past the object (that close pass is when perception confirms it), then come back to a
         # stand-off point beyond it, facing -x (towards the entrance)
-        b.carry_to(FAR + 0.55, 0.0, tol=0.08, vmax=APPROACH_VMAX)
+        b.carry_to(FAR + 0.55, 0.0, tol=0.08, vmax=APPROACH_VMAX, carrying=False)
         if not b.spin_sim(8, lambda: seen() is not None):
             res.update(stage='not_seen', placed=[round(wx, 2), round(wy, 2)], sim=[round(v, 3) for v in b.sim.get(key, ())],
                        robot=[round(v, 2) for v in b.true], manip=b.manip.get('state'),
@@ -195,7 +202,7 @@ def run_case(b, key, ahead, left, yaw, out, tag):
             obj = seen()
             if obj is not None:
                 goal = (obj['x'] + ahead, 0.0)
-                b.carry_to(*goal, tol=0.06, vmax=APPROACH_VMAX)
+                b.carry_to(*goal, tol=0.06, vmax=APPROACH_VMAX, carrying=False)
         obj = seen() or obj
         if goal is not None and obj is not None:                      # face the object, like the manager's route_yaw
             b.turn_to(math.atan2(obj['y'] - goal[1], obj['x'] - goal[0]), tol=0.05)
@@ -220,7 +227,8 @@ def run_case(b, key, ahead, left, yaw, out, tag):
             if str(b.manip.get('reason', '')).startswith('controller'):
                 res['controller_fault'] = True
             return res
-        b.carry_to(3.2, 0.0)                                         # carry stress: away, turn around, back
+        # carry stress: away at carrying speed and, still moving, turn right back (as at a corner of the route)
+        b.carry_to(3.8, 0.0, until=lambda ex: ex > 3.0)
         b.carry_to(STATION[0] + 0.35, 0.0)
         b.carry_to(STATION[0], STATION[1], final_yaw=STATION[2], tol=0.06)
         b.spin_sim(1.5)

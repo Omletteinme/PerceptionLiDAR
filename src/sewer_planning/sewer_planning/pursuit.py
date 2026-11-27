@@ -33,6 +33,21 @@ def pursuit_target(pts, x, y, lookahead=0.5, corner_angle=0.5, corner_tol=0.2):
     return pts[-1]
 
 
+def off_goal(pose, goal, final_yaw, goal_tol, yaw_tol):
+    """Does a robot at pose (x, y, yaw) still miss the route's end point, or the heading wanted there (None = any)?"""
+    if np.hypot(goal[0] - pose[0], goal[1] - pose[1]) > goal_tol:
+        return True
+    return final_yaw is not None and abs(np.arctan2(np.sin(final_yaw - pose[2]), np.cos(final_yaw - pose[2]))) > yaw_tol
+
+
+def ease(v_prev, w_prev, v, w, dt, accel=0.3, decel=0.6, wmax=0.6, waccel=1.0):
+    """Speed and turn rate while carrying: both change gradually and the turn rate is capped. At a corner pure pursuit
+    stops dead and turns at 1 rad/s, which shook a held object out of the fingers (demo runs, Gazebo)."""
+    v = min(max(v, v_prev - decel * dt), v_prev + accel * dt)
+    w = min(max(w, -wmax), wmax)
+    return v, min(max(w, w_prev - waccel * dt), w_prev + waccel * dt)
+
+
 def health_speed_factor(state, critical_for, wait=8.0, creep=0.3):
     """Fraction of the normal speed for a localization-health state (RELIABLE / DEGRADED / CRITICAL).
 

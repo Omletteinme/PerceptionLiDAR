@@ -25,6 +25,8 @@ import numpy as np
 from .arm_kinematics import ArmGeometry, FINGERS, JOINTS, fk, grasp_height, ik, radial_heading
 
 IGNORE_CONTACT = ('sewer_robot', 'walls', 'floor', 'ground', 'decor')
+# where successive objects go, left/right of the tray centre [m]: dropped on one spot they pile up and topple out
+DROP_SLOTS = (0.0, 0.08, -0.08)
 
 
 @dataclass
@@ -85,6 +87,7 @@ class ManipulationController:
         self.obj = None
         self.t = 0.0
         self._in_retreat = False          # the steps currently queued are a fold-up after a failure
+        self.releases = 0                 # objects let go over the tray so far (picks the next drop slot)
         self._q = {}                      # the latest joint positions (for a STOP that freezes at the real pose)
 
     # ------------------------------------------------------------------ requests
@@ -236,6 +239,9 @@ class ManipulationController:
         h = self.obj['height'] if self.obj else 0.06
         zd = 0.04 + h / 2 + 0.03 - g.base_z                # drop with the object's bottom 3 cm above the tray rim
         dx, dy = drop if drop is not None else (g.grasp_x, 0.0)
+        side = dy + DROP_SLOTS[self.releases % len(DROP_SLOTS)]
+        if ik(g, (dx, side, zd + p.above)) is not None and ik(g, (dx, side, zd)) is not None:
+            dy = side
         above, target = (dx, dy, zd + p.above), (dx, dy, zd)
         if ik(g, above) is None or ik(g, target) is None:
             # keep holding and do not move; the Mission Manager may reposition and retry
@@ -417,8 +423,10 @@ class ManipulationController:
             if common:
                 if sd['contact_t'] is None:
                     sd['contact_t'] = t
-                    self.cmd[f0] = max(0.0, q.get(f0, 0.0) - p.squeeze_contact)
-                    self.cmd[f1] = max(0.0, q.get(f1, 0.0) - p.squeeze_contact)
+                    # may lie below the joint's lower limit: the force is gain x distance to the target, and clamped
+                    # at 0 a narrow object was gripped weaker than a wide one (the 5 cm offcut crept out as it was lifted)
+                    self.cmd[f0] = q.get(f0, 0.0) - p.squeeze_contact
+                    self.cmd[f1] = q.get(f1, 0.0) - p.squeeze_contact
                 return t - sd['contact_t'] >= p.contact_settle
             sd['ramp'] = max(float(arg), sd['ramp'] - p.close_speed * dt)
             self.cmd[f0] = self.cmd[f1] = float(sd['ramp'])
@@ -433,7 +441,7 @@ class ManipulationController:
             common = sorted(lm & rm)
             w = self.obj['grasp_width']
             gp = self.gap(q)
-            closed_target = 2 * self.cmd[FINGERS[0]]
+            closed_target = 2 * max(self.cmd[FINGERS[0]], 0.0)
             self.verification = dict(contacts_left=sorted(lm), contacts_right=sorted(rm), finger_gap=round(gp, 4),
                                      expected_width=round(w, 4), grasp_verified=False, lift_verified=False,
                                      verification_source='contact+joint')
@@ -489,6 +497,7 @@ class ManipulationController:
                 return False
             self.disposal['object_released'] = True
             self.verification['release_verified'] = True
+            self.releases += 1
             return True
         if kind == 'verify_disposal':
             sd.setdefault('t0', t)
@@ -525,10 +534,10 @@ class ManipulationController:
         if self.tray is None:
             return False
         x0, x1, y0, y1 = self.tray
-        return x0 <= pz[0] <= x1 and y0 <= pz[1] <= y1 and pz[2] < 0.15
+        return x0 <= pz[0] <= x1 and y0 <= pz[1] <= y1 and pz[2] < 0.25      # it may rest on an earlier object
 
     def finger_q(self):
-        return self.cmd[FINGERS[0]]
+        return max(self.cmd[FINGERS[0]], 0.0)
 
     def status(self):
         q = [self.cmd[j] for j in JOINTS]

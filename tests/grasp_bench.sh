@@ -29,4 +29,4 @@ if ! pgrep -f 'gz sim -r' > /dev/null || ! pgrep -f localizer_node > /dev/null; 
     scan_source:=/scan_self_filtered > $L/loc.log 2>&1 &
   sleep 14
 fi
-exec python3 ~/sewer_ws/tests/grasp_bench.py "$@"
+exec python3 ${BENCH_PY:-$HOME/sewer_ws/tests/grasp_bench.py} "$@"     # BENCH_PY=wrapper.py for A/B runs

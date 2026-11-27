@@ -249,3 +249,35 @@ def test_release_waits_for_the_camera_to_locate_the_tray():
     b.start_pending(20.0)
     assert sent == [20.0]
 
+
+def test_follower_takes_up_a_stand_off_point_that_shifts_after_the_arrival():
+    """Demo run 2 sat at a stand-off point for 15 minutes: the follower had arrived, the Mission Manager wanted a
+    slightly different heading (or point), and neither moved. What counts as arrived must be at least as strict in the
+    follower as in the manager."""
+    from sewer_planning.pursuit import off_goal
+    cfg = yaml.safe_load(open(os.path.join(sim2d.GAZEBO_PKG, '..', 'sewer_planning', 'config', 'mission.yaml')))
+    assert not off_goal((2.0, 0.0, 0.50), (2.05, 0.0), 0.52, 0.1, 0.05)
+    assert off_goal((2.0, 0.0, 0.50), (2.05, 0.0), 0.60, 0.1, 0.05)          # heading moved
+    assert off_goal((2.0, 0.0, 0.50), (2.12, 0.0), 0.50, 0.1, 0.05)          # point moved
+    assert not off_goal((2.0, 0.0, 0.50), (2.0, 0.0), None, 0.1, 0.05)
+    from sewer_planning.mission_manager import MissionParams
+
+    def find(d, key):
+        if key in d:
+            return d[key]
+        return next((v for v in (find(c, key) for c in d.values() if isinstance(c, dict)) if v is not None), None)
+    launch = open(os.path.join(sim2d.GAZEBO_PKG, '..', 'sewer_bringup', 'launch', 'mission_manager.launch.py')).read()
+    goal_tol = float(re.search(r"'goal_tol': ([\d.]+)", launch).group(1))
+    assert goal_tol < find(cfg, 'arrive_tol') and 0.05 < MissionParams().align_tol      # follower yaw_tol is 0.05
+
+def test_carrying_motion_changes_gradually_even_at_a_corner():
+    from sewer_planning.pursuit import ease
+    v, w, trace = 0.5, 0.0, []
+    for _ in range(40):                                  # corner: pursuit asks for a dead stop and 1 rad/s
+        nv, nw = ease(v, w, 0.0, 1.0, 0.05)
+        assert v - nv <= 0.6 * 0.05 + 1e-9 and nw - w <= 1.0 * 0.05 + 1e-9 and nw <= 0.6 + 1e-9
+        v, w = nv, nw
+        trace.append(v)
+    assert v == 0.0 and abs(w - 0.6) < 1e-9 and sum(trace) * 0.05 < 0.25      # stops within 25 cm of the corner point
+    assert abs(ease(0.0, 0.0, 0.5, 0.0, 0.05)[0] - 0.015) < 1e-9
+
