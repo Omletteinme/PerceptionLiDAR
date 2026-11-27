@@ -10,16 +10,16 @@ demo:=true explores only A - J1 - J2 (14 m of the network: two graspable objects
 wall defects) instead of the whole 53 m: the same world, robot and code, a mission a few times shorter.
   ros2 launch sewer_bringup full_mission.launch.py disturbed:=true severity:=2.0 odom_disturbed:=true odom_severity:=2.0
 
-Starts, in this order (same sequence and waits as tests/account2_live_check.sh, which was run on the laptop):
+Starts, in this order (the sequence of tests/account2_live_check.sh, with shorter waits):
   t = 0 s    sewer_manipulation/inspection_sim.launch.py   Gazebo inspection world + inspection robot (arm, gripper,
                                                             depth camera) + bridges + collision counter   [SIMULATED]
-  t = 35 s   sewer_bringup/localization.launch.py           both particle filters on the v2 map            [CUSTOM]
-  t = 47 s   sewer_manipulation/inspection.launch.py        perception, inspection, arm, LiDAR self-filter [CUSTOM, A2]
-  t = 57 s   sewer_bringup/mission_manager.launch.py        blockage detector, Mission Manager, follower    [CUSTOM, A1]
+  t = 14 s   sewer_bringup/localization.launch.py           both particle filters on the v2 map            [CUSTOM]
+  t = 20 s   sewer_manipulation/inspection.launch.py        perception, inspection, arm, LiDAR self-filter [CUSTOM, A2]
+  t = 26 s   sewer_bringup/mission_manager.launch.py        blockage detector, Mission Manager, follower    [CUSTOM, A1]
 The waits give Gazebo time to spawn the robot and the localizers time to converge before anything moves. The Mission
 Manager additionally waits in INITIALIZE for the manipulator's IDLE status (init_timeout).
 
-  t = 20 s   sewer_manipulation/scan_self_filter_node       masks the arm out of /scan -> /scan_self_filtered [CUSTOM]
+  t = 10 s   sewer_manipulation/scan_self_filter_node       masks the arm out of /scan -> /scan_self_filtered [CUSTOM]
 The localizers (and so the blockage detector, which reads their scan) read /scan_self_filtered, not the raw /scan.
 Nothing here replaces robot_sim.launch.py or mission.launch.py. Still OPEN and not made here: moving the disposal tray
 outside the entrance (it stays just inside, as in Account 2's world).
@@ -57,10 +57,10 @@ def generate_launch_description():
         DeclareLaunchArgument('speed', default_value='0.7', description='the robot\'s top driving speed [m/s]'),
         DeclareLaunchArgument('require_manipulator', default_value='true'),
         DeclareLaunchArgument('init_timeout', default_value='30.0'),
-        # start-up waits [wall s]: shortened from 35 / 47 / 57 (a demo must not sit idle for a minute)
-        DeclareLaunchArgument('t_localization', default_value='22.0'),
-        DeclareLaunchArgument('t_account2', default_value='30.0'),
-        DeclareLaunchArgument('t_mission', default_value='38.0'),
+        # start-up waits [wall s]: shortened from 35 / 47 / 57, then 22 / 30 / 38 (a demo must not sit idle)
+        DeclareLaunchArgument('t_localization', default_value='14.0'),
+        DeclareLaunchArgument('t_account2', default_value='20.0'),
+        DeclareLaunchArgument('t_mission', default_value='26.0'),
     ]
     sim = _inc('sewer_manipulation', 'inspection_sim.launch.py',
                {'headless': LC('headless'), 'world': LC('world')})
@@ -82,8 +82,8 @@ def generate_launch_description():
     view = _inc('sewer_bringup', 'view_b.launch.py', {'rviz': LC('rviz'), 'network': net, 'rviz_config': 'mission.rviz'})
     return LaunchDescription(args + [
         sim,
-        TimerAction(period=12.0, actions=[view]),
-        TimerAction(period=12.0, actions=[self_filter]),
+        TimerAction(period=10.0, actions=[view]),
+        TimerAction(period=10.0, actions=[self_filter]),
         TimerAction(period=LC('t_localization'), actions=[loc]),
         TimerAction(period=LC('t_account2'), actions=[acc2]),
         TimerAction(period=LC('t_mission'), actions=[mission]),

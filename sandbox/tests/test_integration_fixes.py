@@ -281,3 +281,18 @@ def test_carrying_motion_changes_gradually_even_at_a_corner():
     assert v == 0.0 and abs(w - 0.6) < 1e-9 and sum(trace) * 0.05 < 0.25      # stops within 25 cm of the corner point
     assert abs(ease(0.0, 0.0, 0.5, 0.0, 0.05)[0] - 0.015) < 1e-9
 
+
+def test_one_sliver_view_does_not_widen_a_small_object():
+    """Demo run: three near views gave 10 x 5 cm, a fourth a 2 cm sliver beside it; pooled they read 13 x 12 cm."""
+    rng = np.random.default_rng(0)
+    t = Track(id='D1', first_seen=0.0, last_seen=0.0)
+    good = [np.column_stack([rng.uniform(-0.025, 0.025, 150) + 2.0, rng.uniform(-0.05, 0.05, 150) + 1.0])
+            for _ in range(3)]
+    sliver = np.column_stack([rng.uniform(0.0, 0.015, 150) + 2.08, rng.uniform(0.0, 0.015, 150) + 1.03])
+    t.recent = good + [sliver]
+    t.points = np.column_stack([np.concatenate(t.recent), np.full(600, 0.04)])
+    t.cells = {tuple(k): [5, 0.05, True] for k in np.unique(np.floor(t.points[:, :2] / 0.02).astype(int), axis=0)}
+    t.hits = 10
+    g = t.geometry()
+    assert g['width'] < 0.07 and 0.08 < g['length'] < 0.12 and abs(g['x'] - 2.0) < 0.015
+

@@ -281,6 +281,32 @@ def test_a_slipping_object_is_detected():
     assert w.ctl.state == 'failed' and w.ctl.reason in ('object_slipped', 'dropped')
 
 
+@pytest.mark.parametrize('held, gap, kept', [(0.066, 0.053, True), (0.050, 0.047, True), (0.066, 0.002, False),
+                                             (0.050, 0.020, False), (0.014, 0.001, False)])
+def test_an_object_settling_between_the_pads_is_not_a_drop(held, gap, kept):
+    w = FakeArmWorld()
+    pickup(w)
+    w.ctl.obj['held_gap'] = held
+    now = w.ctl.t
+    sense = {side: {w.ctl.model: now} for side in ('left', 'right')}
+    ok, info = w.ctl._hold_check({f: gap / 2 for f in FINGERS}, sense)
+    assert ok is kept, info
+
+
+def test_a_late_tick_does_not_make_the_arm_jump():
+    w = FakeArmWorld()
+    w.step(5)
+    w.ctl.request({'type': 'pickup', 'task_id': 'T', 'object_id': 'D'}, w.t, w.obj_in_base())
+    w.step(3)
+    while w.ctl.steps[0][0] != 'move':
+        w.step()
+    w.step(3)
+    before = np.array(w.ctl.tip)
+    w.t += 2.0                                                          # the node was starved for 2 s
+    w.step()
+    assert np.linalg.norm(np.array(w.ctl.tip) - before) <= w.ctl.p.speed * w.ctl.p.max_step + 1e-6
+
+
 def fold(w):
     """The bridge always stows the arm first; the fake world starts with every joint at zero."""
     w.ctl.request({'type': 'stow', 'task_id': ''}, w.t)

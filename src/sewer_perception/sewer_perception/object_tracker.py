@@ -111,7 +111,10 @@ class Track:
         # 0.31 m long and 0.13 m from where it was, and the arm closed on empty floor. The last few NEAR views (taken
         # while it stands at the stand-off point) give its true place and size. Large objects keep the full footprint:
         # a near view may show only part of them.
-        near = np.concatenate(self.recent) if len(self.recent) >= NEAR_FRAMES - 1 else None
+        # One sliver view among them (a few cm of the object, off to one side) used to widen the pooled footprint of a
+        # 10 x 5 cm offcut to 13 x 12 cm, "too wide for the gripper": such views are left out one by one.
+        whole = [f for f in self.recent if len(f) >= 3 and footprint(f)[2] >= MIN_SEEN]
+        near = np.concatenate(whole) if len(self.recent) >= NEAR_FRAMES - 1 and len(whole) >= 2 else None
         if near is not None and len(near) >= 30:
             nx, ny, nl, nw, nyaw = footprint(near)
             if MIN_SEEN <= nl <= SMALL_OBJECT:

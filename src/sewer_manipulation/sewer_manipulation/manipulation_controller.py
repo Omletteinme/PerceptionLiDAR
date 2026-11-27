@@ -50,9 +50,9 @@ class CtlParams:
     gap_tol_hi: float = 0.03
     close_timeout: float = 6.0       # the fingers are ramped shut until contact; give up after this long [s]
     close_speed: float = 0.05        # each finger closes at this speed [m/s] (a hard slam pushes light objects away)
-    squeeze_contact: float = 0.035  # once both fingers touch the object, command this far inside where they stopped
-                                    # (x finger gain 300 N/m = about 10 N). A stiffer finger controller (900 N/m) made
-                                    # held objects slip much more often (grasp bench comparison)
+    squeeze_contact: float = 0.045  # once both fingers touch the object, command this far inside where they stopped
+                                    # (x finger gain 300 N/m = about 13 N). A stiffer finger controller (900 N/m) made
+                                    # held objects slip much more often (grasp bench), too little force lets them sag
     contact_settle: float = 1.2      # ... and wait this long for the contacts to settle before verifying [s]; a cube
                                      # pinched at its corners (the gripper is a few degrees off its yaw) turns flat between
                                      # the pads first: lifting at once tipped it out of the fingers (grasp probe)
@@ -61,6 +61,10 @@ class CtlParams:
     contact_hold: float = 0.5        # a contact counts as present if seen within this time [s]
     verify_hold: float = 1.0         # grasp verification: Gazebo friction contacts flicker, accept contacts this recent [s]
     fold_tol: float = 0.02           # the arm counts as folded when its tip is this close to the stow point [m]
+    max_step: float = 0.1             # longest time step the arm path advances in one tick [s]
+    shift_tol: float = 0.025         # a held object may settle between the pads' contact points and let the fingers
+                                     # this much closer (a can moving to the middle: 13 mm, taken for a drop and let go);
+                                     # an object that is really gone lets them shut
     drop_time: float = 1.0           # no contact message from a finger for this long while holding -> lost
     hold_grace: float = 0.3          # a failed hold check must persist this long before it counts
     release_wait: float = 0.8
@@ -285,7 +289,8 @@ class ManipulationController:
         gp = self.gap(q)
         if self.obj and 'held_gap' in self.obj:
             # the gap measured when both fingers touched the object: if the object slips out the fingers close past it
-            gap_ok = self.obj['held_gap'] - 0.012 <= gp <= self.obj['held_gap'] + 0.02
+            held = self.obj['held_gap']
+            gap_ok = max(0.012, held - self.p.shift_tol) <= gp <= held + 0.02
         else:
             gap_ok = (wmin - self.p.gap_tol_lo) <= gp <= (w + self.p.gap_tol_hi)
         ok = gap_ok and max(ages) <= self.p.drop_time
@@ -381,7 +386,8 @@ class ManipulationController:
                 sd['dh'] = math.atan2(math.sin(h1 - self.heading), math.cos(h1 - self.heading))
             if self.state in ('lifting', 'holding') and self._hold_failed(q, sense, sd, 'object_slipped'):
                 return False
-            step_len = p.speed * max(1e-3, t - sd.get('t_prev', t - 0.05))
+            # a late tick (loaded machine) must not become a jump of the arm: that shakes a held object loose
+            step_len = p.speed * min(max(1e-3, t - sd.get('t_prev', t - 0.05)), p.max_step)
             sd['t_prev'] = t
             sd['s'] = min(sd['len'], sd['s'] + step_len)
             prog = sd['s'] / sd['len']
