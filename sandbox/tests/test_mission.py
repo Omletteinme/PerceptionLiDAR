@@ -268,6 +268,23 @@ def test_a_dropped_object_is_tried_again_and_given_up_after_the_last_attempt(mod
     assert sum(t.type == 'PICKUP' for t in s.tasks) == 2
 
 
+def test_an_object_found_ungraspable_at_the_stand_off_is_not_picked_up(model):
+    """Chosen on a partial view as light enough; the view from close shows it whole: no pickup is requested."""
+    s = Script(model)
+    s.debris = [deb('S6', 4.0, 0.3, (0.14, 0.08, 0.06), graspable=True)]
+    for _ in range(40):
+        s.tick(move=False)
+        if s.mm.state == NAVIGATE_TO_DEBRIS:
+            break
+    assert s.mm.state == NAVIGATE_TO_DEBRIS
+    s.debris = [deb('S6', 4.0, 0.3, (0.14, 0.08, 0.06), graspable=True)]
+    s.tick(move=True)                                   # drives to the stand-off point
+    s.debris = [deb('S6', 4.0, 0.3, (0.30, 0.08, 0.06), graspable=False)]
+    s.tick(8)
+    assert not [t for t in s.tasks if t.type == 'PICKUP'] and s.mm.state != PICKUP
+    assert 'S6' in [r['id'] for r in s.mm.report(s.t)['debris']['rejected']]
+
+
 # ------------------------------------------------------------------ closed loop (sandbox + stand-ins)
 @pytest.fixture(scope='module')
 def mission():

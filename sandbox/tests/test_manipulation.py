@@ -307,6 +307,24 @@ def test_a_late_tick_does_not_make_the_arm_jump():
     assert np.linalg.norm(np.array(w.ctl.tip) - before) <= w.ctl.p.speed * w.ctl.p.max_step + 1e-6
 
 
+def test_an_object_leaning_on_an_open_finger_is_not_reported_stuck():
+    w = FakeArmWorld()
+    pickup(w)
+    w.move_robot((0.04, 0.0, math.pi))
+    w.step(5)
+    assert w.ctl.request({'type': 'release', 'task_id': 'T2'}, w.t, station_reached=True, drop=w.tray_in_base())
+    drop_z = [arg for kind, arg in w.ctl.steps if kind == 'move'][1][2]
+    leaned = 0
+    for _ in range(3000):
+        w.step()
+        if w.q[FINGERS[0]] > 0.06 and w.ctl.tip[2] < drop_z + 0.05:     # open and still down: the object leans on it
+            w.sense['left']['debris_S1'] = w.t
+            leaned += 1
+        if w.ctl.state in ('released', 'failed') and not w.ctl.steps:
+            break
+    assert leaned >= 10 and w.ctl.state == 'released' and w.ctl.disposal['object_released'], w.ctl.disposal
+
+
 def fold(w):
     """The bridge always stows the arm first; the fake world starts with every joint at zero."""
     w.ctl.request({'type': 'stow', 'task_id': ''}, w.t)

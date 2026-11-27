@@ -300,6 +300,12 @@ class MissionManager:
                 out['route'] = []
                 return
             self._dwell_t0 = None
+            # The close view may overrule the one the target was chosen on: a beam seen in part looked light enough
+            why = self.prio.cannot_grasp(d)
+            if why:
+                self.target = None
+                self._go(now, PRIORITIZE_TASKS, f'{t["id"]} seen up close: {why}')
+                return self._s_prioritize_tasks(now, xy, cov, R, health, status, out)
             self._go(now, PICKUP, f"at stand-off point of {t['id']}")
             return self._s_pickup(now, xy, cov, R, health, status, out, first=True)
         self._dwell_t0 = None

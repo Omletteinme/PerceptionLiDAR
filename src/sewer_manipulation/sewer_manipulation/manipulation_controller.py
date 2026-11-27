@@ -253,8 +253,9 @@ class ManipulationController:
             return False
         self.state, self.reason = 'releasing', ''
         self.steps = [('mark_tray', None), ('move', above), ('move', target),
-                      ('fingers_to', g.finger_max), ('wait', p.release_wait), ('verify_release', None),
-                      ('state', 'released'), ('move', above), ('move', tuple(g.stow)),
+                      # lifted clear before the check: a delivered object may lean on an open finger (taken for stuck)
+                      ('fingers_to', g.finger_max), ('wait', p.release_wait), ('move', above), ('verify_release', None),
+                      ('state', 'released'), ('move', tuple(g.stow)),
                       ('verify_disposal', None)]
         self.step_data = {}
         return True
