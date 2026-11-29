@@ -21,7 +21,9 @@ def generate_launch_description():
     gz_share = get_package_share_directory('sewer_gazebo')
     desc_share = get_package_share_directory('sewer_description')
     me = get_package_share_directory('sewer_manipulation')
-    robot_xml = xacro.process_file(os.path.join(desc_share, 'urdf', 'sewer_robot_inspection.urdf.xacro')).toxml()
+    # 5 Hz RGB camera (the classic robot keeps 10 Hz): the simulator is render-bound and the depth camera runs at 5 Hz too
+    robot_xml = xacro.process_file(os.path.join(desc_share, 'urdf', 'sewer_robot_inspection.urdf.xacro'),
+                                   mappings={'robot_cam_rate': '5'}).toxml()
 
     world_path = PathJoinSubstitution([gz_share, 'worlds', LaunchConfiguration('world')])
     headless = LaunchConfiguration('headless')

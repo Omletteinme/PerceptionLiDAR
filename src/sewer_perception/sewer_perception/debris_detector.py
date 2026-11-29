@@ -37,6 +37,8 @@ class DebrisParams:
     cell: float = 0.025            # clustering grid [m]
     min_points: int = 12           # per cluster per frame
     floor_touch: float = 0.08      # a cluster's lowest point must be below this (debris rests on the floor)
+    sheet_height: float = 0.30     # a cluster this tall AND at most sheet_width thick is a sheet (wall smear), not debris:
+    sheet_width: float = 0.04      # in Gazebo 0.26 x 0.02 x 0.6 m 'objects' appeared along walls seen with pose error
     stride: int = 1                # depth pixel subsampling
     register: bool = True          # align each frame to the a-priori walls before detecting
     reg_max_xy: float = 0.15       # largest accepted registration correction [m]
@@ -88,6 +90,12 @@ def footprint(xy, d0=0.01):
     elif a > math.pi / 2:
         a -= math.pi
     return float(cx), float(cy), float(lu), float(lv), float(a)
+
+
+def is_sheet(pts, bottom, top, p):
+    """A cluster at least `sheet_height` tall and at most `sheet_width` thick (its short footprint side) is a sheet: the
+    smear of a wall seen with a few cm of pose error, not an object lying on the floor."""
+    return top - bottom >= p.sheet_height and footprint(np.asarray(pts, float)[:, :2])[3] <= p.sheet_width
 
 
 def roundness(xy, fp):
@@ -225,6 +233,8 @@ class DepthDebrisDetector:
             bottom, top = float(np.percentile(pts[:, 2], 2)), float(np.percentile(pts[:, 2], 98))
             if bottom > p.floor_touch or pts[:, 2].max() > p.z_max - 0.03:
                 continue
+            if is_sheet(pts, bottom, top, p):
+                continue                          # thin and tall: wall smear (a wall seen with pose error), not an object
             c = pts.mean(0)
             rb = pb[sel].mean(0)
             out.append(Cluster(pts, (float(c[0]), float(c[1]), float(c[2])), bottom, top, 'depth',

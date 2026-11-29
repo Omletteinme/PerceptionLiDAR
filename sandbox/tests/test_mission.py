@@ -227,6 +227,64 @@ def test_failed_disposal_while_holding_stops_safely(model):
     assert rep['debris']['removed'] == [] and any(e.get('to') == DISPOSAL_FAILED for e in rep['events'])
 
 
+def test_robot_stands_still_at_the_station_before_the_disposal(model):
+    """The depth camera locates the tray from rest: DISPOSE is sent only after the robot has stood there for `dwell`."""
+    s = Script(model, dwell=1.5)
+    s.debris = [deb('S1', 4.0, 0.3, (0.14, 0.08, 0.08))]
+    s.tick(5)
+    s.manip = ManipulationStatus('HOLDING', s.t, 'S1', verified=True, task_id=s.tasks[-1].task_id)
+    s.debris = []
+    arrived = None
+    for _ in range(40):
+        out = s.tick()
+        if s.mm.state == 'DISPOSE':
+            break
+        if arrived is not None:
+            assert out['route'] == [] and s.tasks[-1].type == 'PICKUP'
+        elif np.hypot(*(s.xy - s.mm.station_xy)) < s.mm.p.arrive_tol:
+            arrived = s.t
+    assert s.mm.state == 'DISPOSE' and s.tasks[-1].type == 'DISPOSE'
+    assert arrived is not None and s.t - arrived >= 1.5
+
+
+def test_a_dropped_object_is_tried_again_and_given_up_after_the_last_attempt(model):
+    s = Script(model, max_pickup_attempts=2)
+    obj = deb('S1', 4.0, 0.3, (0.14, 0.08, 0.08))
+    s.debris = [obj]
+    s.tick(5)
+    for attempt in (1, 2):
+        assert s.mm.state == PICKUP, (attempt, s.mm.state, s.mm.reason)
+        s.manip = ManipulationStatus('HOLDING', s.t, 'S1', verified=True, task_id=s.tasks[-1].task_id)
+        s.debris = []
+        s.tick(1, move=False)
+        assert s.mm.state == RETURN_TO_DISPOSAL
+        s.manip = ManipulationStatus('FAILED', s.t, 'S1', reason='dropped', task_id=s.tasks[-1].task_id)
+        s.debris = [obj]                                # perception finds it on the floor again
+        s.tick(1, move=False)
+        s.manip = ManipulationStatus('IDLE', s.t)
+        s.tick(6)
+    rep = s.mm.report(s.t)
+    assert [f['id'] for f in rep['debris']['failed']] == ['S1'] and rep['debris']['removed'] == []
+    assert sum(t.type == 'PICKUP' for t in s.tasks) == 2
+
+
+def test_an_object_found_ungraspable_at_the_stand_off_is_not_picked_up(model):
+    """Chosen on a partial view as light enough; the view from close shows it whole: no pickup is requested."""
+    s = Script(model)
+    s.debris = [deb('S6', 4.0, 0.3, (0.14, 0.08, 0.06), graspable=True)]
+    for _ in range(40):
+        s.tick(move=False)
+        if s.mm.state == NAVIGATE_TO_DEBRIS:
+            break
+    assert s.mm.state == NAVIGATE_TO_DEBRIS
+    s.debris = [deb('S6', 4.0, 0.3, (0.14, 0.08, 0.06), graspable=True)]
+    s.tick(move=True)                                   # drives to the stand-off point
+    s.debris = [deb('S6', 4.0, 0.3, (0.30, 0.08, 0.06), graspable=False)]
+    s.tick(8)
+    assert not [t for t in s.tasks if t.type == 'PICKUP'] and s.mm.state != PICKUP
+    assert 'S6' in [r['id'] for r in s.mm.report(s.t)['debris']['rejected']]
+
+
 # ------------------------------------------------------------------ closed loop (sandbox + stand-ins)
 @pytest.fixture(scope='module')
 def mission():

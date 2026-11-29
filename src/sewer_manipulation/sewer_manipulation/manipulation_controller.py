@@ -25,23 +25,46 @@ import numpy as np
 from .arm_kinematics import ArmGeometry, FINGERS, JOINTS, fk, grasp_height, ik, radial_heading
 
 IGNORE_CONTACT = ('sewer_robot', 'walls', 'floor', 'ground', 'decor')
+# where successive objects go, left/right of the tray centre [m]: dropped on one spot they pile up and topple out
+DROP_SLOTS = (0.0, 0.08, -0.08)
 
 
 @dataclass
 class CtlParams:
-    speed: float = 0.10              # finger-centre speed [m/s]
+    speed: float = 0.10              # finger-centre speed [m/s] (0.25 made the real arm time out: its joint controllers lag)
     joint_tol: float = 0.05          # arm joints converged when |q - cmd| < tol [rad]
-    move_margin: float = 4.0         # timeout = path time + margin [s]
+    palm_reach: float = 0.036        # a long object is held this far from its far end [m]: its other end stays clear of
+                                     # the palm, and both columns of the pads' contact points lie on it either side of
+                                     # its centre (held at the front column, it slid out during the lift: grasp bench)
+    move_margin: float = 10.0        # timeout = path time + margin [s] (a loaded simulator moves the arm slowly)
     above: float = 0.12              # the open gripper is lowered onto the object from this far above it
     lift: float = 0.12
     squeeze: float = 0.02            # close each finger this far past the expected surface (grip force)
     finger_open_margin: float = 0.02
     gap_tol_lo: float = 0.02
+    width_slack: float = 0.03        # perception over-estimates a small object's width by 2-4 cm (rotated box, depth smear):
+                                     # plan the grasp when the estimate is at most this much over the opening; the fingers
+                                     # close until they touch and the real gap is verified
+    gap_tol_verify_lo: float = 0.08 # grasp verification: the gap may be this much narrower than perception's width (the
+                                     # squeeze after contact takes 2 x 0.012 m, and the fingers sink in a little)
     gap_tol_hi: float = 0.03
-    close_timeout: float = 3.0
+    close_timeout: float = 6.0       # the fingers are ramped shut until contact; give up after this long [s]
+    close_speed: float = 0.05        # each finger closes at this speed [m/s] (a hard slam pushes light objects away)
+    squeeze_contact: float = 0.045  # once both fingers touch the object, command this far inside where they stopped
+                                    # (x finger gain 300 N/m = about 13 N). A stiffer finger controller (900 N/m) made
+                                    # held objects slip much more often (grasp bench), too little force lets them sag
+    contact_settle: float = 1.2      # ... and wait this long for the contacts to settle before verifying [s]; a cube
+                                     # pinched at its corners (the gripper is a few degrees off its yaw) turns flat between
+                                     # the pads first: lifting at once tipped it out of the fingers (grasp probe)
     stall_vel: float = 0.003         # finger speed below this [m/s] counts as stalled
     stall_time: float = 0.4
     contact_hold: float = 0.5        # a contact counts as present if seen within this time [s]
+    verify_hold: float = 1.0         # grasp verification: Gazebo friction contacts flicker, accept contacts this recent [s]
+    fold_tol: float = 0.02           # the arm counts as folded when its tip is this close to the stow point [m]
+    max_step: float = 0.1             # longest time step the arm path advances in one tick [s]
+    shift_tol: float = 0.025         # a held object may settle between the pads' contact points and let the fingers
+                                     # this much closer (a can moving to the middle: 13 mm, taken for a drop and let go);
+                                     # an object that is really gone lets them shut
     drop_time: float = 1.0           # no contact message from a finger for this long while holding -> lost
     hold_grace: float = 0.3          # a failed hold check must persist this long before it counts
     release_wait: float = 0.8
@@ -67,6 +90,9 @@ class ManipulationController:
         self.step_data = {}
         self.obj = None
         self.t = 0.0
+        self._in_retreat = False          # the steps currently queued are a fold-up after a failure
+        self.releases = 0                 # objects let go over the tray so far (picks the next drop slot)
+        self._q = {}                      # the latest joint positions (for a STOP that freezes at the real pose)
 
     # ------------------------------------------------------------------ requests
     def request(self, task, t, obj=None, station_reached=False, drop=None):
@@ -76,8 +102,14 @@ class ManipulationController:
         typ = task['type']
         self.task_id = task.get('task_id')
         if typ in ('stop', 'abort'):
-            # freeze the arm where it is and keep holding whatever is held (Mission Manager SAFE_STOP)
+            # freeze the arm where it is and keep holding whatever is held (Mission Manager SAFE_STOP). The command is
+            # pulled back to the joints' ACTUAL positions: at the faster arm speed the command runs ahead of the joints,
+            # and the arm would otherwise keep moving to it after the stop.
             self.steps, self.step_data = [], {}
+            for j in JOINTS:
+                if j in self._q:
+                    self.cmd[j] = self._q[j]
+            self._in_retreat = False
             if self.state not in ('lifting', 'holding', 'releasing'):
                 self.state = 'idle' if self.state != 'failed' else 'failed'
             elif self.state in ('lifting', 'releasing'):
@@ -88,11 +120,14 @@ class ManipulationController:
             self.state, self.reason = 'idle', 'stowing'
             self.steps = [('move', tuple(self.geo.stow))]
             self.step_data = {}
+            self._in_retreat = False
             return True
         if typ == 'pickup':
             if self.state == 'holding':
                 self.reason = 'rejected: already_holding'      # keep holding; the request is simply refused
                 return False
+            if self._in_retreat and self.steps:
+                return False        # the arm is still folding up after a failure: never cancel that (bridge waits for it)
             self.object_id = task.get('object_id')
             self.model = None
             self.verification = {}
@@ -103,17 +138,45 @@ class ManipulationController:
             return self._plan_release(drop)
         return self._fail(f'unknown task {typ}', retreat=False)
 
+    def folded(self):
+        """The arm is at the stow point (out of the LiDAR plane and the camera's view) and not about to move."""
+        if self.tip is None:
+            return True
+        at_stow = float(np.linalg.norm(np.array(self.tip, float) - np.array(self.geo.stow, float))) < self.p.fold_tol
+        return at_stow and not any(kind in ('move', 'joint_stow') for kind, _ in self.steps)
+
+    def _joint_stow(self):
+        """Last resort when the fold-up itself failed: command the stow pose straight in joint space (no path planning)."""
+        sol = ik(self.geo, tuple(self.geo.stow))
+        if sol is not None:
+            for j, v in zip(JOINTS, sol):
+                self.cmd[j] = float(v)
+            self.tip = np.array(self.geo.stow, float)
+        self.cmd[FINGERS[0]] = self.cmd[FINGERS[1]] = float(self.geo.finger_max)
+
     def _fail(self, reason, retreat=True):
         """Report the failure (state stays 'failed' with the reason until the next task) and, unless aborted, fold
-        the arm safely out of the LiDAR plane: open the fingers, lift, stow. Retries are the Mission Manager's call."""
-        retreating = self.state == 'failed'          # a failure during the retreat itself: just stop
+        the arm safely out of the LiDAR plane: open the fingers, lift, stow. Retries are the Mission Manager's call.
+
+        The arm is NEVER left unfolded after a failure: a planning-time failure (retreat=False) still folds it if it is
+        not at the stow point, and a failure during the fold-up itself falls back to a joint-space stow. (Found in the
+        first Gazebo mission: an arm left lowered in front of the robot was tracked as debris by the camera, built a
+        phantom blockage in the LiDAR and ended the mission.)"""
+        retreating = self._in_retreat
         self.state, self.reason = 'failed', reason
-        if not retreat or reason == 'aborted' or retreating or self.tip is None:
-            self.steps = []
-        else:
+        self.step_data = {}
+        if reason == 'aborted':
+            self.steps, self._in_retreat = [], False        # Mission Manager STOP: freeze where we are
+            return False
+        if retreating or self.tip is None:
+            self.steps, self._in_retreat = [], False
+            self._joint_stow()
+        elif retreat or not self.folded():
             up = (float(self.tip[0]), float(self.tip[1]), float(self.tip[2]) + self.p.above, self.heading)
             self.steps = [('fingers_to', self.geo.finger_max), ('move', up), ('move', tuple(self.geo.stow))]
-        self.step_data = {}
+            self._in_retreat = True
+        else:
+            self.steps = []
         return False
 
     def _plan_pickup(self, obj):
@@ -126,23 +189,34 @@ class ManipulationController:
         # the fingers point along the gripper heading and close across it: point them along the object's long side
         # (so they squeeze its width) or, if the length fits too, along its short side; prefer the heading closest to
         # straight out from the turret (smallest wrist twist) that the arm can reach
-        options = [(obj['yaw'], obj['width']), (obj['yaw'] + math.pi, obj['width']),
-                   (obj['yaw'] + math.pi / 2, obj['length']), (obj['yaw'] - math.pi / 2, obj['length'])]
+        options = [(obj['yaw'], obj['width'], obj['length']), (obj['yaw'] + math.pi, obj['width'], obj['length']),
+                   (obj['yaw'] + math.pi / 2, obj['length'], obj['width']),
+                   (obj['yaw'] - math.pi / 2, obj['length'], obj['width'])]      # heading, across, along the fingers
         zg = grasp_height(g, obj['height']) - g.base_z
         best = None
-        for h, w in options:
-            if w > p.max_width:
-                continue
-            h = math.atan2(math.sin(h), math.cos(h))
-            twist = abs(math.atan2(math.sin(h - radial), math.cos(h - radial)))
-            if all(ik(g, (x, y, z), h) is not None for z in (zg, zg + p.above, zg + p.lift)):
-                if best is None or twist < best[0]:
-                    best = (twist, h, w)
+        # Perception over-estimates a small object's width by a few cm, so an estimate slightly over the limit is still
+        # tried, but only when no heading fits within the limit itself (the narrow side is always preferred).
+        for limit in (p.max_width, p.max_width + p.width_slack):
+            for h, w, along in options:
+                if w > limit:
+                    continue
+                h = math.atan2(math.sin(h), math.cos(h))
+                twist = abs(math.atan2(math.sin(h - radial), math.cos(h - radial)))
+                # The palm sits palm_reach behind the finger centre. An object longer than that along the fingers would be
+                # under it, the gripper would land on the object and close over it: grip it that much nearer its end.
+                back = max(0.0, along / 2 - p.palm_reach)
+                tx, ty = x - back * math.cos(h), y - back * math.sin(h)
+                if all(ik(g, (tx, ty, z), h) is not None for z in (zg, zg + p.above, zg + p.lift)):
+                    if best is None or twist < best[0]:
+                        best = (twist, h, w, tx, ty)
+            if best is not None:
+                break
         if best is None:
-            if min(obj['length'], obj['width']) > p.max_width:
+            if min(obj['length'], obj['width']) > p.max_width + p.width_slack:
                 return self._fail(f'too_wide_for_gripper ({min(obj["length"], obj["width"]):.3f} m)', retreat=False)
-            return self._fail('unreachable (no gripper heading reaches the object)', retreat=False)
-        _, heading, w = best
+            return self._fail(f'unreachable (no gripper heading reaches the object at x={x:.2f} y={y:.2f} m in base_link; '
+                              'the arm reaches x 0.25-0.60 ahead, |y| <= 0.35)', retreat=False)
+        _, heading, w, x, y = best                         # (x, y) = where the finger centre goes
         self.obj['grasp_width'] = w
         # squeezing a slightly rotated object usually turns it flat between the fingers, so the gap may end anywhere
         # between its narrow side and the width measured by perception
@@ -150,9 +224,13 @@ class ManipulationController:
         above = (x, y, zg + p.above, heading)
         grasp = (x, y, zg, heading)
         lift = (x, y, zg + p.lift, heading)
-        q_open = min(g.finger_max, w / 2 + p.finger_open_margin)
+        # open fully: the gripper's 11 cm opening leaves a 3 cm lateral tolerance around a 5 cm object, which matches
+        # perception's position error (the old 2 cm margin missed objects by that much in Gazebo). The fingers are then
+        # ramped shut until BOTH touch the object (see the 'close' step); q_close is only the floor of that ramp.
+        q_open = g.finger_max
         q_close = max(0.0, w / 2 - p.squeeze)
         self.state, self.reason = 'approaching', ''
+        self._in_retreat = False
         self.steps = [('fingers_to', q_open), ('move', above), ('move', grasp),
                       ('state', 'grasping'), ('close', q_close), ('verify_grasp', None),
                       ('state', 'lifting'), ('move', lift), ('move', tuple(g.stow)), ('verify_lift', None),
@@ -165,6 +243,9 @@ class ManipulationController:
         h = self.obj['height'] if self.obj else 0.06
         zd = 0.04 + h / 2 + 0.03 - g.base_z                # drop with the object's bottom 3 cm above the tray rim
         dx, dy = drop if drop is not None else (g.grasp_x, 0.0)
+        side = dy + DROP_SLOTS[self.releases % len(DROP_SLOTS)]
+        if ik(g, (dx, side, zd + p.above)) is not None and ik(g, (dx, side, zd)) is not None:
+            dy = side
         above, target = (dx, dy, zd + p.above), (dx, dy, zd)
         if ik(g, above) is None or ik(g, target) is None:
             # keep holding and do not move; the Mission Manager may reposition and retry
@@ -172,16 +253,18 @@ class ManipulationController:
             return False
         self.state, self.reason = 'releasing', ''
         self.steps = [('mark_tray', None), ('move', above), ('move', target),
-                      ('fingers_to', g.finger_max), ('wait', p.release_wait), ('verify_release', None),
-                      ('state', 'released'), ('move', above), ('move', tuple(g.stow)),
+                      # lifted clear before the check: a delivered object may lean on an open finger (taken for stuck)
+                      ('fingers_to', g.finger_max), ('wait', p.release_wait), ('move', above), ('verify_release', None),
+                      ('state', 'released'), ('move', tuple(g.stow)),
                       ('verify_disposal', None)]
         self.step_data = {}
         return True
 
     # ------------------------------------------------------------------ helpers
-    def _contacts(self, sense):
+    def _contacts(self, sense, hold=None):
         """Models touched by each finger recently: (set_left, set_right)."""
-        t, hold = self.t, self.p.contact_hold
+        t = self.t
+        hold = self.p.contact_hold if hold is None else hold
         def recent(d):                                         # noqa: E306
             return {m for m, ts in d.items() if t - ts <= hold and m.split('::')[0] not in IGNORE_CONTACT}
         return recent(sense.get('left', {})), recent(sense.get('right', {}))
@@ -205,7 +288,12 @@ class ManipulationController:
         w = self.obj['grasp_width'] if self.obj else 0.0
         wmin = self.obj.get('min_width', w) if self.obj else 0.0
         gp = self.gap(q)
-        gap_ok = (wmin - self.p.gap_tol_lo) <= gp <= (w + self.p.gap_tol_hi)
+        if self.obj and 'held_gap' in self.obj:
+            # the gap measured when both fingers touched the object: if the object slips out the fingers close past it
+            held = self.obj['held_gap']
+            gap_ok = max(0.012, held - self.p.shift_tol) <= gp <= held + 0.02
+        else:
+            gap_ok = (wmin - self.p.gap_tol_lo) <= gp <= (w + self.p.gap_tol_hi)
         ok = gap_ok and max(ages) <= self.p.drop_time
         info = dict(finger_gap=round(gp, 4), gap_ok=gap_ok, contact_age_left=round(min(ages[0], 99.0), 2),
                     contact_age_right=round(min(ages[1], 99.0), 2))
@@ -234,6 +322,7 @@ class ManipulationController:
         Returns the joint command dict.
         """
         self.t = t
+        self._q = dict(q)
         if self.tip is None:
             p0 = fk(self.geo, [q.get(j, 0.0) for j in JOINTS])
             self.tip, self.heading = np.array(p0['tip']), p0['heading']
@@ -252,6 +341,8 @@ class ManipulationController:
                 break
             self.steps.pop(0)
             self.step_data = {'last_ok': t}
+        if not self.steps:
+            self._in_retreat = False
         return dict(self.cmd)
 
     def _run_step(self, step, q, sense, obj_pose, tray_count):
@@ -266,6 +357,15 @@ class ManipulationController:
         if kind == 'wait':
             sd.setdefault('t0', t)
             return t - sd['t0'] >= arg
+        if kind == 'joint_stow':                 # fold straight in joint space (the path way was too slow or blocked)
+            if 't0' not in sd:
+                sd['t0'] = t
+                self._joint_stow()
+            if self._arm_converged(q):
+                return True
+            if t - sd['t0'] > p.move_margin:
+                return self._fail('controller: arm_timeout (the arm could not be folded)') and False
+            return False
         if kind == 'move':
             target = np.array(arg[:3], float)
             h1 = arg[3] if len(arg) > 3 and arg[3] is not None else radial_heading(g, target)
@@ -287,7 +387,8 @@ class ManipulationController:
                 sd['dh'] = math.atan2(math.sin(h1 - self.heading), math.cos(h1 - self.heading))
             if self.state in ('lifting', 'holding') and self._hold_failed(q, sense, sd, 'object_slipped'):
                 return False
-            step_len = p.speed * max(1e-3, t - sd.get('t_prev', t - 0.05))
+            # a late tick (loaded machine) must not become a jump of the arm: that shakes a held object loose
+            step_len = p.speed * min(max(1e-3, t - sd.get('t_prev', t - 0.05)), p.max_step)
             sd['t_prev'] = t
             sd['s'] = min(sd['len'], sd['s'] + step_len)
             prog = sd['s'] / sd['len']
@@ -304,26 +405,50 @@ class ManipulationController:
             if prog >= 1.0 and self._arm_converged(q):
                 return True
             if t - sd['t0'] > sd['timeout']:
-                return self._fail('controller: arm_timeout (joints did not reach the commanded pose)') and False
+                # Slow to reach a pose while working on an object (a loaded simulator, or the arm blocked by the object or the
+                # wall): a retryable pickup failure, the arm folds and the mission goes on. Slow while folding up: first fold
+                # straight in joint space; only if that fails too is it a controller fault (the Mission Manager: SAFE_STOP).
+                if self._in_retreat or self.state in ('stowing', 'idle'):
+                    self.steps, self.step_data = [('joint_stow', None)], {}
+                    return False
+                return self._fail('arm_timeout (joints did not reach the commanded pose)') and False
             return False
         if kind == 'close':
+            # Ramp both fingers shut at close_speed until they BOTH touch the same object (not to a width estimated by
+            # perception: a 4 cm width error used to stop the fingers short of the object), then squeeze a little
+            # (friction) and let the contacts settle. `arg` is the floor of the ramp (fully closed on nothing).
+            f0, f1 = FINGERS
             if 't0' not in sd:
-                sd['t0'], sd['g_prev'], sd['t_prev'], sd['still'] = t, self.gap(q), t, 0.0
-                self.cmd[FINGERS[0]] = self.cmd[FINGERS[1]] = float(arg)
+                start = min(q.get(f0, g.finger_max), q.get(f1, g.finger_max))
+                sd.update(t0=t, t_prev=t, ramp=start, contact_t=None, floor_t=None)
+                self.cmd[f0] = self.cmd[f1] = float(start)
                 return False
             dt = max(1e-3, t - sd['t_prev'])
-            vel = abs(self.gap(q) - sd['g_prev']) / dt
-            sd['still'] = sd['still'] + dt if vel < p.stall_vel else 0.0
-            sd['g_prev'], sd['t_prev'] = self.gap(q), t
-            return sd['still'] >= p.stall_time or t - sd['t0'] >= p.close_timeout
-        if kind == 'verify_grasp':
+            sd['t_prev'] = t
             L, R = self._contacts(sense)
+            common = {m.split('::')[0] for m in L} & {m.split('::')[0] for m in R}
+            if common:
+                if sd['contact_t'] is None:
+                    sd['contact_t'] = t
+                    # may lie below the joint's lower limit: the force is gain x distance to the target, and clamped
+                    # at 0 a narrow object was gripped weaker than a wide one (the 5 cm offcut crept out as it was lifted)
+                    self.cmd[f0] = q.get(f0, 0.0) - p.squeeze_contact
+                    self.cmd[f1] = q.get(f1, 0.0) - p.squeeze_contact
+                return t - sd['contact_t'] >= p.contact_settle
+            sd['ramp'] = max(float(arg), sd['ramp'] - p.close_speed * dt)
+            self.cmd[f0] = self.cmd[f1] = float(sd['ramp'])
+            if sd['ramp'] <= float(arg) + 1e-6:                 # fully closed: wait for the fingers to stop, then verify
+                sd['floor_t'] = sd['floor_t'] if sd['floor_t'] is not None else t
+                return t - sd['floor_t'] >= p.stall_time + 0.5
+            return t - sd['t0'] >= p.close_timeout
+        if kind == 'verify_grasp':
+            L, R = self._contacts(sense, p.verify_hold)
             lm = {m.split('::')[0] for m in L}
             rm = {m.split('::')[0] for m in R}
             common = sorted(lm & rm)
             w = self.obj['grasp_width']
             gp = self.gap(q)
-            closed_target = 2 * self.cmd[FINGERS[0]]
+            closed_target = 2 * max(self.cmd[FINGERS[0]], 0.0)
             self.verification = dict(contacts_left=sorted(lm), contacts_right=sorted(rm), finger_gap=round(gp, 4),
                                      expected_width=round(w, 4), grasp_verified=False, lift_verified=False,
                                      verification_source='contact+joint')
@@ -332,8 +457,11 @@ class ManipulationController:
             if gp <= closed_target + 0.004:
                 return self._fail('closed_on_nothing') and False
             wmin = self.obj.get('min_width', w)
-            if not (wmin - p.gap_tol_lo <= gp <= w + p.gap_tol_hi):
+            # The fingers closed until they touched, so the gap is the object's REAL width: it may not exceed what
+            # perception expects, but it may be narrower (perception over-estimates widths by a few cm).
+            if not (max(0.012, wmin - p.gap_tol_verify_lo) <= gp <= w + p.gap_tol_hi):
                 return self._fail(f'gap_mismatch ({gp:.3f} m, expected {wmin:.3f}-{w:.3f})') and False
+            self.obj['held_gap'] = gp
             self.model = common[0]
             self.verification['grasp_verified'] = True
             self.verification['object_model'] = self.model
@@ -376,6 +504,7 @@ class ManipulationController:
                 return False
             self.disposal['object_released'] = True
             self.verification['release_verified'] = True
+            self.releases += 1
             return True
         if kind == 'verify_disposal':
             sd.setdefault('t0', t)
@@ -412,10 +541,10 @@ class ManipulationController:
         if self.tray is None:
             return False
         x0, x1, y0, y1 = self.tray
-        return x0 <= pz[0] <= x1 and y0 <= pz[1] <= y1 and pz[2] < 0.15
+        return x0 <= pz[0] <= x1 and y0 <= pz[1] <= y1 and pz[2] < 0.25      # it may rest on an earlier object
 
     def finger_q(self):
-        return self.cmd[FINGERS[0]]
+        return max(self.cmd[FINGERS[0]], 0.0)
 
     def status(self):
         q = [self.cmd[j] for j in JOINTS]
@@ -423,4 +552,5 @@ class ManipulationController:
         held = self.obj if self.state in ('lifting', 'holding', 'releasing') else None
         return dict(state=self.state, task_id=self.task_id, object_id=self.object_id, reason=self.reason,
                     verification=dict(self.verification),
-                    arm_in_scan_plane=crosses_scan_plane(self.geo, q, self.finger_q(), held))
+                    arm_in_scan_plane=crosses_scan_plane(self.geo, q, self.finger_q(), held),
+                    arm_folded=self.folded())

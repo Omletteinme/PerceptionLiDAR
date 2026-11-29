@@ -37,9 +37,16 @@ class Watch(Node):
         self.create_subscription(String, '/perception/defects', lambda m: setattr(self, 'defects', json.loads(m.data)), 10)
         self.create_subscription(String, '/manipulation/status', lambda m: self._change(self.manip, m), 10)
         self.create_subscription(String, '/disposal/status', lambda m: self._change(self.disposal, m), 10)
+        # localization health and the blockage detector's view, to explain a failed run afterwards
+        self.health_log, self.gaps = [], {}
+        self.health = 'RELIABLE'
+        self.create_subscription(String, '/reliability/localization_health', self.on_health, 10)
+        self.create_subscription(String, '/edge_gaps', lambda m: setattr(self, 'gaps', json.loads(m.data)), 10)
         try:
             from tf2_msgs.msg import TFMessage
-            self.create_subscription(TFMessage, '/sim/dynamic_poses', self.on_sim, 10)
+            for i in range(1, 7):         # one topic per debris model (the model name is in the topic name)
+                name = f'debris_S{i}'
+                self.create_subscription(TFMessage, f'/sim/pose/{name}', lambda m, n=name: self.on_sim(n, m), 10)
         except ImportError:
             pass
 
@@ -57,12 +64,19 @@ class Watch(Node):
             log.append(s)
             print(f"[arm] {json.dumps(key)}", flush=True)
 
-    def on_sim(self, m):
-        for tr in m.transforms:
-            name = tr.child_frame_id.split('::')[-1]
-            if name.startswith('debris_'):
-                v = tr.transform.translation
-                self.sim[name] = (v.x, v.y, v.z)
+    def on_sim(self, name, m):
+        if m.transforms:
+            v = m.transforms[-1].transform.translation
+            self.sim[name] = (v.x, v.y, v.z)
+
+    def on_health(self, m):
+        state = json.loads(m.data).get('state')
+        if state != self.health:
+            self.health = state
+            self.health_log.append((round(time.time() - self.t_wall, 1), state, self.state))
+            print(f'[health] {state} (mission state {self.state})', flush=True)
+
+    t_wall = time.time()
 
 
 def main():
@@ -92,7 +106,9 @@ def main():
                 json.dump(msg, f, indent=1)
     res = dict(final_state=n.state, wall_time_s=round(end - t0, 1), states=n.states, tasks=n.tasks,
                manipulation=n.manip, disposal=n.disposal, debris_in_tray_sim_state=in_tray,
-               sim_pose_topic_seen=bool(n.sim))
+               sim_pose_topic_seen=bool(n.sim), health_changes=n.health_log,
+               sim_final_poses={k: [round(c, 3) for c in v] for k, v in n.sim.items()},
+               blocked_edges=sorted(k for k, v in n.gaps.items() if v.get('blocked')))
     with open(os.path.join(out, 'mission_check.json'), 'w') as f:
         json.dump(res, f, indent=1, default=str)
     r = n.report or {}
@@ -100,7 +116,9 @@ def main():
     print('removed (mission report):', [d.get('id') for d in (r.get('debris', {}) or {}).get('removed', [])]
           if isinstance((r.get('debris', {}) or {}).get('removed'), list) else (r.get('debris', {}) or {}).get('removed'))
     print('failed:', (r.get('debris', {}) or {}).get('failed'))
-    print('really in the tray (Gazebo state):', in_tray if n.sim else 'unknown (/sim/dynamic_poses not received)')
+    print('really in the tray (Gazebo state):', in_tray if n.sim else 'unknown (/sim/pose/debris_* not received)')
+    print('health changes (wall s, state, mission state):', n.health_log)
+    print('blocked edges at the end:', sorted(k for k, v in n.gaps.items() if v.get('blocked')))
     print('coverage:', (r.get('coverage') or {}).get('coverage'))
     n.destroy_node()
     rclpy.shutdown()

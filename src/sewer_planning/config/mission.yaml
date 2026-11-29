@@ -16,3 +16,8 @@ mission_manager:
     w_access: 0.2
     w_grasp: 0.1
     w_unc: 2.0
+    # Stand-off point of a pickup, on the corridor centre line: standoff + half the object's length short of it along
+    # the corridor. The arm reaches 0.25-0.60 m ahead and the camera sees well straight ahead, so the robot accepts
+    # only a close arrival (follower goal_tol 0.1 m) and then turns to face the object.
+    standoff: 0.36            # the robot turns to face the object there: 0.28 m to the side puts its centre ~0.48 m away
+    arrive_tol: 0.15

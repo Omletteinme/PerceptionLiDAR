@@ -55,6 +55,8 @@ def approach_points(graph, x, y, half_len, standoff, max_offset=0.7):
     out = []
     if loc[0] == 'node':
         n = loc[1]
+        if math.hypot(x - graph.nodes[n][0], y - graph.nodes[n][1]) > max_offset:
+            return out                        # locate() falls back to the nearest node: this object is off the graph
         for v in graph.neighbours(n):
             e, fwd = graph.edge_between(n, v)
             L = graph.length(e)
@@ -65,7 +67,8 @@ def approach_points(graph, x, y, half_len, standoff, max_offset=0.7):
                 out.append((e, s_a, s_obj, math.atan2(d[1], d[0])))
         return out
     _, e, s_obj, d = loc
-    if abs(d) > max_offset:
+    foot = graph.point(e, s_obj)                     # also refuses objects far beyond a corridor's end
+    if abs(d) > max_offset or math.hypot(x - foot[0], y - foot[1]) > max_offset:
         return out
     L, a = graph.length(e), graph.direction(e)
     s_lo, s_hi = s_obj - half_len - standoff, s_obj + half_len + standoff

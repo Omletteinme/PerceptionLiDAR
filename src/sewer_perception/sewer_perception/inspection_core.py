@@ -58,7 +58,13 @@ class InspectionCore:
         return self.manip.get('detail_state', str(self.manip.get('state', '')).lower())
 
     def exclusion(self):
-        return ARM_EXCLUSION if self.arm_state() in ARM_BUSY else None
+        """Ignore the volume in front of the robot while the arm is working OR is not folded (a lowered gripper left
+        there after a failed grasp was tracked as a debris object in the first Gazebo mission). arm_folded is absent
+        in messages from older senders: then only the busy states count."""
+        unfolded = self.manip.get('arm_folded', True) is False or bool(self.manip.get('arm_in_scan_plane'))
+        # (Tried: letting the camera look during the wait with the arm still folded. The folded arm then joined the
+        # object's cluster, the widths came out 0.10-0.12 m and no grasp succeeded: keep the mask.)
+        return ARM_EXCLUSION if (self.arm_state() in ARM_BUSY or unfolded) else None
 
     def on_manipulation(self, s):
         self.manip = s
@@ -194,11 +200,14 @@ class InspectionCore:
             g = tr.geometry()
             obj = dict(g, confidence=tr.confidence(), n_frames=tr.hits, min_range=tr.min_range,
                        view_spread=tr.view_spread() if tr.view_az else math.pi)
+            views = tr.view_debug()
             feas = assess(obj, self.prior, self.limits)
             if g['height_is_lower_bound'] and feas['graspable']:
                 feas = dict(feas, graspable=False, reasons=['height_unknown_lidar_only'])
             if tr.state != 'confirmed' and feas['graspable']:
                 feas = dict(feas, graspable=False, reasons=[f'state_{tr.state}'])
-            objs.append(itf.debris_object(tr, feas, obstruction(obj, self.nodes, self.edges), self.limits.max_width))
+            objs.append(itf.debris_object(tr, feas, obstruction(obj, self.nodes, self.edges), self.limits.max_width,
+                                          aliases=self.tracker.aliases_of(tr.id)))
+            objs[-1]['views'] = views
         return (itf.debris_msg(objs, stamp),
                 itf.defects_msg([itf.defect_item(x) for x in self.defects.items], stamp))

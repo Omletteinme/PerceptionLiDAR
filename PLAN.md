@@ -408,3 +408,57 @@ Build plan: two-account extension (Account 1 = mapping, navigation, mission cont
 - A/B on the disturbed run (single seed, not statistics): all variants 3/4 in the tray; with health gating off the report precision fell (debris 0.82 -> 0.69, defects 1.00 -> 0.75); with detours off min wall clearance 0.18 vs 0.20 m. Both kept.
 - Tests: 143 pass, 3 skipped (2 need the ROS xacro package, 1 opt-in slow test: run with SEWER_SLOW_TESTS=1, passes).
 - NOT verified: nothing of Account 1 has run in ROS 2 / Gazebo (no ROS on this machine): full_mission.launch.py, mission_manager_node and the report writer need a run on the laptop. Lead decisions still open: inspection robot model in shared launch, tray outside the entrance, /scan_self_filtered for the localizers, freezing the interface.
+
+### Integration fixes and live demo (feature/integration-fixes, 2026-11-13) - NOT pushed
+- Done: arm always folds after a failure; arm masked in perception and self-filtered scan for localization/blockage detection; per-model sim pose bridges; perception false-positive filters; live RViz mission view (/exploration/map, /mission/markers, mission.rviz, full_mission rviz:=true); fast demo mode (demo:=true, short graph, 4 ms physics, no shadows, ~100-175 s headless).
+- Approach fix: the manager publishes the heading to take at a debris stand-off (route_yaw); the follower turns in place to it; arrival 0.15 m, stand-off 0.35 m; grasp closes until contact; width_slack 0.03 for perception's over-estimated widths.
+- Result in Gazebo demo mode: the arm now reaches and closes on objects, but NO object has been picked up and disposed yet (demo9: D1/D8 no_finger_contact, D11 false positive that dropped). Offline sandbox missions still pick up 4/4.
+- Tests: 158 pass, 1 skipped, 1 FAIL (test_wrist_twist_grasps_objects_lying_across_or_at_an_angle, after the width_slack / gap tolerance change: not investigated).
+- Cleanup for the user: delete src/sewer_gazebo/worlds/tmp_*.sdf (5 files) and the large failed-demo bag under logs/eval/failures/.
+
+### Gazebo pick-and-place now works for one object (feature/integration-fixes, 2026-11-22) - NOT pushed
+- Root cause of the failed grasps, found with tests/grasp_probe.py (true gripper tip vs true cube, per time step): the cube's estimated place was ~0.13 m off (early far/moving views, pose estimate lags a moving robot by up to 0.15 m, smeared the fused footprint to 0.31 m long) and the arm then landed ~5 cm to the side of an 11 cm opening.
+- Fixes: object_tracker.py uses the last 4 NEAR (<1 m) views for a small object's place and size; finger travel 0.055 -> 0.075 m (opening 0.15 m, URDF + ArmGeometry); an arm that is slow to reach a pose on an object is a retryable pickup failure (arm_timeout without the `controller:` prefix), only a slow fold-up is a controller fault; verify gap tolerance and width_slack for perception's over-estimated widths; stand-off heading alignment (route_yaw).
+- Result, demo mode (demo:=true, 4 ms physics, headless, ~200 s with recorders): D2 (cylinder S2) picked up, carried and verified in the tray in 2 of 2 runs; MISSION_COMPLETE. The cube D1 (S1) is picked up only sometimes (disposal missed the tray once: the pose estimate at the entrance was 0.11 m off and the tray was not located by the camera); D7 (heavy box) fails with no_finger_contact. Not solved: reliable cube grasp, tray location at the first disposal.
+- Tests: perception/manipulation/integration subset 54 pass (full suite not re-run after the last edits).
+
+### Gazebo pick-and-place, second round (feature/integration-fixes, 2026-11-22) - NOT pushed
+- tests/grasp_probe.py + est-vs-true analysis: a camera view taken AT REST aims the arm to 1-2 cm (grasp hits); a view carried over from the moving approach (camera+odometry / map+localization) is 3-8 cm off (grasp misses). Fixes: the bridge waits up to 4 s for a view at rest before planning a pickup (fresh_wait); stand-off 0.42 m so the object is not inside the camera's blind zone.
+- Carrying: the cube slipped out of the fingers when the robot pulled away at 0.7 m/s. The Mission Manager now publishes route_vmax (0.3 m/s) while carrying; the follower caps its speed and eases in (carry_accel 0.4 m/s^2).
+- Tried and reverted: finger length 0.10 m (cylinder grasps got worse).
+- Results, headless demo runs (demo20-25, 4 ms physics, ~250 s with recorders): the cylinder S2 was picked up and verified in the tray in 5 of 6 runs; the cube S1 in 2 of 6 (misses: aim off by 3-8 cm without a view at rest; one drop while carrying). One run ended in SAFE_STOP (a fold-up arm_timeout, a genuine controller fault). The heavy box and the wall-hugging objects are correctly not picked.
+- Tests: full sandbox suite passes (the bridge test now expects the wait for a close view; a new test covers an immediate start from a fresh camera view).
+
+### Cube grasp, third round (feature/integration-fixes, 2026-11-22) - NOT pushed
+- Mission Manager stands still `dwell` = 1.5 s at the stand-off before it sends PICKUP: the last camera view is then taken at rest and aims the arm to 0-2 cm (est_vs_true analysis of the grasp probe). The camera cannot look while the manipulator waits (the arm mask covers the area; unmasking it let the folded arm into the cluster, widths 0.10-0.12 m, no grasp): that attempt was reverted.
+- The cube slipped out of the fingers at the start of the lift (pinched at its corners, it turns flat first): contact_settle 0.3 -> 1.2 s lets it settle. Stronger squeeze 0.02 m kept. Finger friction 3.0 made the cube stick to the pad after the release (carried back out of the tray): reverted to 1.5. Finger length 0.10 m: reverted.
+- Carrying: 0.5 m/s with a 0.6 m/s^2 ease-in (route_vmax / carry_accel).
+- Results, headless demo runs (demo26-37): the aim is now good (0-2 cm) in most runs; the cylinder S2 is picked up and verified in the tray in most runs; the cube S1 was picked, carried and released once (demo34, but stuck to the pad with friction 3.0) and otherwise still fails: slips out at the lift or while carried (~3 s), or perception over-estimates its width (0.10-0.12 m instead of 0.06 m) in some runs so no grasp is attempted, or 'robot moved during the grasp'. One run ended in SAFE_STOP (fold-up arm_timeout, a genuine controller fault).
+- Open: a reliable cube grasp (probably needs the grasp heading aligned with the cube's yaw, whose estimate is ~8 degrees off, and pad geometry that holds a flat face), and the intermittent width over-estimate at the stand-off.
+
+### Reliable pick-and-place, acceptance runs (feature/integration-fixes, 2026-11-27/28) - NOT pushed
+Headless Gazebo, clean sensors, 4 ms physics, code of commit 6a59e9c, five runs in a row each (`tests/demo_batch.sh`,
+outcome judged from the simulator's object poses).
+
+| run | demo: S1 S2 S4 in tray | demo wall time | full network: S1 S2 S4 S5 in tray | full wall time |
+|-----|------------------------|----------------|-----------------------------------|----------------|
+| 1 | yes | 305 s | yes | 552 s |
+| 2 | yes | 252 s | yes | 568 s |
+| 3 | yes | 250 s | yes | 554 s |
+| 4 | yes | 246 s | yes | 547 s |
+| 5 | yes | 251 s | yes | 588 s |
+
+- All ten runs: MISSION_COMPLETE, no SAFE_STOP, S3 (too wide) and S6 (too heavy) never attempted.
+- Demo time limit: 4 of 5 within 300 s, run 1 took 305 s (the plan says "about 5 minutes"). The batch before it: also all
+  delivered, 4 of 5 within 300 s (one 310 s: a last drive back to inspect half a metre of corridor).
+- Full run 5: all four objects lie in the tray, but the mission report lists the rock as "disposal timed out" (an arm
+  timeout during the release). Probable cause, not verified: only three drop spots, so the fourth object is lowered onto
+  the first one. One cube drop in that run was recovered by the retry.
+- Changes since the third round: four-point finger pads, equal grip force for all widths, 300 N/m finger controller,
+  gentle carrying (pursuit.ease), face the object at the stand-off, sliver views ignored, odometry-based "moved" check,
+  release waits for the tray view and is judged after lifting clear, drop spots side by side, retry after a drop,
+  graspability rechecked at the stand-off, follower takes up a shifted stand-off point, shorter start-up.
+- Tools: `tests/grasp_bench.sh` (one pick-carry-drop per case, about 80 s), `tests/demo_batch.sh N [demo:=true]`.
+- Tests: 181 pass, 1 skipped.
+- NOT verified since these changes: disturbed sensors, the windowed run. Objects still slip out of the gripper now and
+  then (several in the earlier batches); a slipped object that lands where it cannot be seen again is lost.

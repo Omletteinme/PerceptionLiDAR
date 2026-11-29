@@ -47,6 +47,7 @@ class ManipulationBridge:
         self.work_pose = None                   # base pose when the arm started an action
         self.max_odom_carry_age, self.max_odom_carry_dist = 30.0, 1.5
         self.target_source = ''
+        self.tray_t0, self.tray_wait = None, 3.0       # wait up to this long [s] for the camera to locate the tray
         self.still_time, self.still_tol, self.wait_max, self.move_tol = 0.6, (0.01, 0.01), 8.0, (0.08, 0.10)
 
     # ------------------------------------------------------------------ inputs
@@ -71,9 +72,16 @@ class ManipulationBridge:
             self.poses = [p for p in self.poses if now - p[0] <= 2.0]
 
 
+    def _motion_track(self, now, span):
+        """(t, (x, y, yaw)) of the base over the last `span` seconds: wheel odometry when it is there, else the
+        estimated pose. Odometry says whether the base MOVED; the estimate also jitters by centimetres while it stands
+        still, which aborted grasps with "robot moved during the grasp" in Gazebo."""
+        odom = [(o[0], o[1:]) for o in self.odom if now - o[0] <= span]
+        return odom if len(odom) >= 2 else [(t, p) for t, p in self.poses if now - t <= span]
+
     def base_at_rest(self, now):
-        """The estimated pose has not moved (1 cm, 0.01 rad) during the last still_time seconds."""
-        recent = [p for t, p in self.poses if now - t <= self.still_time]
+        """The base has not moved (1 cm, 0.01 rad) during the last still_time seconds."""
+        recent = [p for _, p in self._motion_track(now, self.still_time)]
         if not self.poses or now - self.poses[0][0] < self.still_time or len(recent) < 2:
             return False
         xs, ys, ths = zip(*recent)
@@ -116,6 +124,9 @@ class ManipulationBridge:
            there; odometry over the last metre does not (found by the end-to-end mission test);
         3. its map pose (perception's, else the task target) transformed with the current estimate."""
         o = self.debris.get(oid)
+        if o is None:
+            # perception merged this track into an older one: the merged object lists the old ID as an alias
+            o = next((d for d in self.debris.values() if oid in d.get('aliases', ())), None)
         if o is None and target and 'x' in target:
             # the ID may have changed (perception merged two tracks of the same object): use the object perception
             # now reports at the target position, if there is exactly one within 0.25 m
@@ -180,8 +191,11 @@ class ManipulationBridge:
             self.pending = (task, now)
             self.ctl.task_id, self.ctl.object_id = task['task_id'], (task['object_id'] or self.ctl.object_id)
             if task['type'] == 'pickup':
-                self.ctl.state, self.ctl.reason = 'approaching', 'waiting for the robot to stop'
-                self.ctl.steps = []
+                # NOTE: the controller's queued steps are NOT cleared: after a failed grasp they are the fold-up that
+                # takes the arm out of the LiDAR plane and the camera's view (clearing it left the arm lowered, which
+                # ended the first Gazebo mission). start_pending() waits for it to finish.
+                self.ctl.state = 'approaching'
+                self.ctl.reason = 'folding the arm' if self.ctl.steps else 'waiting for the robot to stop'
             else:
                 self.disposal_task = task['task_id']
                 self.disposal_object = self.ctl.object_id or ''
@@ -197,6 +211,11 @@ class ManipulationBridge:
     # ------------------------------------------------------------------ control
     def start_pending(self, now):
         task, t_req = self.pending
+        if self.ctl.steps:
+            # still folding up after the previous action: wait for it (and restart the wait-for-rest timer)
+            self.pending = (task, now)
+            self.ctl.reason = 'folding the arm'
+            return
         if not self.base_at_rest(now):
             if now - t_req > self.wait_max:
                 self.pending = None
@@ -205,26 +224,46 @@ class ManipulationBridge:
                 else:
                     self.ctl.disposal['reason'] = 'failed: robot did not come to rest at the station'
             return
-        self.pending = None
-        self.work_pose = self.pose
         if task['type'] == 'pickup':
             obj = self.object_in_base(task['object_id'], now, task['target'])
             if obj is None:
+                self.pending = None
                 self.ctl._fail('object unknown to perception or no pose estimate', retreat=False)
                 return
+            # (The arm is aimed by the last camera view; it is accurate to 1-2 cm when taken at rest and 3-8 cm off when
+            # taken while the base was still moving: the Mission Manager therefore stands still for a moment before it
+            # sends the PICKUP. The camera cannot look during this wait: the arm mask covers the area. tests/grasp_probe.py)
+        elif self.station and (self.tray_seen is None or now - self.tray_seen[0] > self.max_obs_age):
+            # dropping: give the depth camera a moment to locate the tray (the estimated pose alone misses it by the
+            # 0.1 m it is off), then fall back to the station configuration
+            self.tray_t0 = now if self.tray_t0 is None else self.tray_t0
+            if now - self.tray_t0 < self.tray_wait:
+                return
+        self.tray_t0 = None
+        self.pending = None
+        self.work_pose = self._motion_pose(now)
+        if task['type'] == 'pickup':
             self.ctl.state = 'idle'
             self.ctl.request(task, now, obj)
         else:
             self.ctl.request(task, now, station_reached=self.station_reached(now), drop=self.drop_point(now))
+        dp = self.drop_point(now) if task['type'] != 'pickup' else None
+        where = (f" at base_link x={obj['x']:.3f} y={obj['y']:.3f}" if task['type'] == 'pickup'
+                 else f" drop x={dp[0]:.3f} y={dp[1]:.3f} tray_located={self.tray_seen is not None}" if dp else '')
         self.log(f"start {task['task_id']} {task['mission_type']} ({self.target_source if task['type'] == 'pickup' else 'tray'})"
-                 f" -> {self.ctl.state} "
+                 f"{where} -> {self.ctl.state} "
                  f"{self.ctl.reason or self.ctl.disposal.get('reason', '')}")
 
-    def base_moved_while_working(self):
-        if self.work_pose is None or self.pose is None:
+    def _motion_pose(self, now):
+        track = self._motion_track(now, 0.5)
+        return track[-1][1] if track else self.pose
+
+    def base_moved_while_working(self, now):
+        if self.work_pose is None:
             return False
-        dx = math.hypot(self.pose[0] - self.work_pose[0], self.pose[1] - self.work_pose[1])
-        dth = abs(math.atan2(math.sin(self.pose[2] - self.work_pose[2]), math.cos(self.pose[2] - self.work_pose[2])))
+        p = self._motion_pose(now)
+        dx = math.hypot(p[0] - self.work_pose[0], p[1] - self.work_pose[1])
+        dth = abs(math.atan2(math.sin(p[2] - self.work_pose[2]), math.cos(p[2] - self.work_pose[2])))
         return dx > self.move_tol[0] or dth > self.move_tol[1]
 
     def tick(self, now, use_sim_pose=True):
@@ -237,11 +276,14 @@ class ManipulationBridge:
             self.started = True
         if self.pending is not None:
             self.start_pending(now)
-        if self.ctl.state in ('approaching', 'grasping') and self.pending is None and self.base_moved_while_working():
+        if self.ctl.state in ('approaching', 'grasping') and self.pending is None and self.base_moved_while_working(now):
             self.ctl._fail('robot moved during the grasp')
             self.work_pose = None
         if self.ctl.state in ('holding', 'idle', 'failed', 'released'):
             self.work_pose = None
+        if (self.pending is None and not self.ctl.steps and self.ctl.state in ('idle', 'released')
+                and not self.ctl.folded()):
+            self.ctl.request({'type': 'stow', 'task_id': self.ctl.task_id or ''}, now)    # watchdog: never stay unfolded
         obj_pose = (lambda name: self.sim.get(name)) if use_sim_pose else None
         return self.ctl.tick(now, self.q, self.sense, obj_pose, self.tray_count)
 
@@ -251,7 +293,7 @@ class ManipulationBridge:
         if st['state'] in ('lifting', 'holding', 'releasing') and self.ctl.obj:
             v['held_dims'] = {k: self.ctl.obj[k] for k in ('length', 'width', 'height')}
         return itf.dumps(itf.manipulation_msg(st['state'], now, st['task_id'], st['object_id'], v, st['reason'],
-                                              st['arm_in_scan_plane']))
+                                              st['arm_in_scan_plane'], st['arm_folded']))
 
     def disposal_json(self, now):
         d = self.ctl.disposal

@@ -46,6 +46,10 @@ class MissionParams:
     require_manipulator: bool = True    # wait for manipulation IDLE in INITIALIZE (else inspection only)
     init_timeout: float = 20.0          # [s] then continue without the manipulator (reported), or SAFE_STOP without pose
     arrive_tol: float = 0.25            # [m]
+    dwell: float = 1.5                  # stand still this long at a debris stand-off point before the pickup starts [s]
+    carry_speed: float = 0.5          # the follower's top speed while carrying an object [m/s]
+    align_tol: float = 0.08            # heading error allowed at a debris stand-off point [rad] (the arm aborts if the
+                                        # base turns more than 0.10 rad during a grasp, so start it well aligned)
     pose_timeout: float = 2.0           # estimated pose older than this -> SAFE_STOP
     manip_timeout: float = 5.0          # manipulation status older than this while carrying -> SAFE_STOP
     pickup_timeout: float = 30.0        # [s] from PICKUP request to HOLDING
@@ -72,7 +76,8 @@ class MissionManager:
         self.station_xy = np.asarray(station_xy if station_xy is not None else graph.nodes[self.home], float)
         self.state, self.reason, self.t_state, self.t0 = INITIALIZE, 'starting', None, None
         self.resume_state, self.critical_since = None, None
-        self.debris, self.defects = {}, {}              # id -> latest record
+        self._dwell_t0 = None                           # when the robot first stood at a debris stand-off point
+        self.debris, self.defects = {}, {}             # id -> latest record
         self.manip = self.disposal = None
         self.target = None                              # ranked item being handled
         self.task, self.task_n = None, 0
@@ -125,9 +130,11 @@ class MissionManager:
 
     # ------------------------------------------------------------------ main loop
     def tick(self, now, xy=None, pose_stamp=None, cov=None, R=0.9, health='RELIABLE', status=None,
-             debris=None, defects=None, manip=None, disposal=None):
-        """One decision step. xy = ESTIMATED (x, y) in the map frame; debris/defects = parsed records (lists)."""
+             debris=None, defects=None, manip=None, disposal=None, yaw=None):
+        """One decision step. xy = ESTIMATED (x, y) in the map frame; debris/defects = parsed records (lists);
+        yaw = ESTIMATED heading (None = unknown: the heading is then not checked at the stand-off point)."""
         status = status or {}
+        self.yaw = yaw
         if self.t0 is None:
             self.t0, self.t_state = now, now
         if HEALTH_LEVEL.get(health, 2) <= HEALTH_LEVEL[self.p.detections_max_health]:
@@ -176,7 +183,8 @@ class MissionManager:
                 self._go(now, self.resume_state or EXPLORE, 'localization recovered')
 
         # the robot's own traversals override blockages it has already driven through (Explorer.effective_status)
-        self.explorer.observe(xy, trusted=health != 'CRITICAL')
+        if xy is not None:        # INITIALIZE may run before the first pose estimate exists (a short start-up delay)
+            self.explorer.observe(xy, trusted=health != 'CRITICAL')
         status = self.explorer.effective_status(status)
         handler = getattr(self, '_s_' + self.state.lower())
         handler(now, xy, cov, R, health, status, out)
@@ -197,6 +205,9 @@ class MissionManager:
         return route
 
     def _out(self, out):
+        # while an object is in the gripper the follower drives slowly and eases into the speed (a cube slipped out of
+        # the fingers when the robot pulled away at 0.7 m/s: found by tests/grasp_probe.py)
+        out['route_vmax'] = self.p.carry_speed if self.state in CARRYING else None
         out.update(state=self.state, reason=self.reason,
                    target=None if self.target is None else dict(id=self.target['id'], approach=self.target['approach'],
                                                                 score=round(self.target['score'], 3)))
@@ -274,9 +285,30 @@ class MissionManager:
             self._go(now, PRIORITIZE_TASKS, f"target {t['id']} lost (stale detection)")
             return self._s_prioritize_tasks(now, xy, cov, R, health, status, out)
         goal = self.g.point(t['edge'], t['s'])
-        if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol:
+        # At the stand-off point the follower turns to face the OBJECT, not just along the corridor: an object 0.28 m to
+        # the side of a robot facing down the corridor sits at the edge of the camera's view (a sliver, 5-8 cm of error
+        # in Gazebo); straight ahead it is seen whole and the arm reaches it without twisting.
+        want = math.atan2(d.y - goal[1], d.x - goal[0])
+        out['route_yaw'] = want
+        facing = self.yaw is None or abs(math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))) < self.p.align_tol
+        if math.hypot(goal[0] - xy[0], goal[1] - xy[1]) < self.p.arrive_tol and facing:
+            # Stand still for a moment first: the arm is aimed by the camera's LAST view of the object, and a view taken
+            # at rest is accurate to 1-2 cm while one taken while still rolling is 3-8 cm off (grasp probe, Gazebo).
+            if self._dwell_t0 is None:
+                self._dwell_t0 = now
+            if now - self._dwell_t0 < self.p.dwell:
+                out['route'] = []
+                return
+            self._dwell_t0 = None
+            # The close view may overrule the one the target was chosen on: a beam seen in part looked light enough
+            why = self.prio.cannot_grasp(d)
+            if why:
+                self.target = None
+                self._go(now, PRIORITIZE_TASKS, f'{t["id"]} seen up close: {why}')
+                return self._s_prioritize_tasks(now, xy, cov, R, health, status, out)
             self._go(now, PICKUP, f"at stand-off point of {t['id']}")
             return self._s_pickup(now, xy, cov, R, health, status, out, first=True)
+        self._dwell_t0 = None
         r = plan_to_point(self.model, self.g.locate(*xy), status, R, self.model.initial_covariance(cov),
                           t['edge'], t['s'])
         if r is None:
@@ -354,13 +386,25 @@ class MissionManager:
         self.explorer.tracker.update_pose(xy[0], xy[1], 0.0, health != 'CRITICAL')
         m, oid = self.manip, self.target['id']
         if not (m.state == 'HOLDING' and m.object_id == oid):
-            self.failed[oid] = f'dropped while carrying ({m.state}: {m.reason})'
+            # it lies on the floor again (perception looks for it anew): a failed attempt, not yet a lost object
+            why = f'dropped while carrying ({m.state}: {m.reason})'
+            self.attempts[oid] = self.attempts.get(oid, 0) + 1
+            if self.attempts[oid] >= self.p.max_pickup_attempts:
+                self.failed[oid] = why
             self.target = None
-            self._go(now, RESUME_EXPLORATION, f'{oid} no longer held')
+            self._go(now, RESUME_EXPLORATION, f'{oid} {why}')
             return self._s_resume_exploration(now, xy, cov, R, health, status, out)
         if math.hypot(self.station_xy[0] - xy[0], self.station_xy[1] - xy[1]) < self.p.arrive_tol:
+            # stand still for a moment, as at a debris stand-off point: the camera then locates the tray from rest
+            if self._dwell_t0 is None:
+                self._dwell_t0 = now
+            if now - self._dwell_t0 < self.p.dwell:
+                out['route'] = []
+                return
+            self._dwell_t0 = None
             self._go(now, DISPOSE, 'at the disposal station')
             return self._s_dispose(now, xy, cov, R, health, status, out, first=True)
+        self._dwell_t0 = None
         # carrying: corridors narrower than robot/object + clearance count as blocked on the way back
         cstatus = carry_status(status, self.prio.carry_width(self.target['debris']))
         plans = self.model.plan(self.g.locate(*xy), cstatus, R, self.model.initial_covariance(cov), self.home)

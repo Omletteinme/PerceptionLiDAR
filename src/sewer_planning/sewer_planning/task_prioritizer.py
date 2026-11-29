@@ -59,6 +59,12 @@ class TaskPrioritizer:
         self.lim = limits or GripperLimits()
         self.p = params or PriorityParams()
 
+    def cannot_grasp(self, d):
+        """Why the object cannot be grasped, on what is known of it now (None = nothing against it)."""
+        if d.graspable is False:
+            return 'perception reports it cannot be grasped'
+        return self._size_check(d)
+
     def _size_check(self, d):
         """None if the size fits the gripper (estimate + 1 sigma), else the reason."""
         lim, sz, sg = self.lim, d.size, d.size_sigma
@@ -99,10 +105,8 @@ class TaskPrioritizer:
                 rej = ('stale', f'last seen {now - d.stamp:.0f} s ago')
             elif d.confidence < p.min_confidence:
                 rej = ('confidence', f'{d.confidence:.2f} < {p.min_confidence:.2f}')
-            elif d.graspable is False:
-                rej = ('ungraspable', 'perception reports it cannot be grasped')
-            elif self._size_check(d):
-                rej = ('ungraspable', self._size_check(d))
+            elif self.cannot_grasp(d):
+                rej = ('ungraspable', self.cannot_grasp(d))
             elif attempts.get(d.id, 0) >= p.max_attempts:
                 rej = ('attempts', f'pickup failed {attempts[d.id]} times')
             if rej:
